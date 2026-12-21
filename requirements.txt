@@ -1,0 +1,8 @@
+opencv-python
+numpy
+pymupdf
+music21
+streamlit
+
+# oemer (the OMR engine) is installed on first OMR use. It needs Python 3.11 to 3.14,
+# because onnxruntime has no package for Python 3.15 yet.
