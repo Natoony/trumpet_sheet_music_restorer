@@ -311,8 +311,14 @@ async def transcribe_audio_file(
     """
     # Load audio
     logger.info("Loading audio", path=str(audio_path))
-    audio, sr = librosa.load(str(audio_path), sr=settings.AUDIO_SAMPLE_RATE, mono=True)
+    # Decodes at most one second past the limit, so a small file cannot unpack into hours.
+    limit = settings.AUDIO_MAX_DURATION_SECONDS
+    audio, sr = librosa.load(
+        str(audio_path), sr=settings.AUDIO_SAMPLE_RATE, mono=True, duration=limit + 1
+    )
     duration = len(audio) / sr
+    if duration > limit:
+        raise ValueError(f"Recordings can be up to {limit // 60} minutes long")
 
     # Detect onsets
     logger.info("Detecting onsets")

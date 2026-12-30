@@ -3,8 +3,10 @@
 import asyncio
 
 import numpy as np
+import pytest
 import soundfile
 
+from app.audio import transcription
 from app.audio.transcription import transcribe_audio_file
 from app.pipelines import audio_pipeline
 
@@ -27,6 +29,14 @@ def test_pyin_hears_the_tune(tmp_path):
     result = asyncio.run(transcribe_audio_file(source, engine="auto"))
     assert result.engine_used == "pyin"
     assert [s.midi_note for s in result.segments] == TUNE
+
+
+def test_long_recordings_are_refused(tmp_path, monkeypatch):
+    source = tmp_path / "tune.wav"
+    _write_tune(source)
+    monkeypatch.setattr(transcription.settings, "AUDIO_MAX_DURATION_SECONDS", 2)
+    with pytest.raises(ValueError, match="minutes long"):
+        asyncio.run(transcribe_audio_file(source))
 
 
 def test_part_is_written_a_tone_above_the_recording(tmp_path, monkeypatch):

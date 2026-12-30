@@ -178,6 +178,8 @@ async def refresh(
 ) -> Token:
     """Swap a refresh token (cookie, or Authorization header in the native app) for new tokens."""
     refresh_token = credentials.credentials if credentials else cookie_token
+    if not credentials:
+        platform = None  # a token that came from a cookie only ever goes back into one
     if not refresh_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

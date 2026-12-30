@@ -40,6 +40,13 @@ def test_refresh_uses_the_cookie_and_rotates_it(client, sign_in):
     assert client.cookies.get("refresh_token") != old
 
 
+def test_a_cookie_token_is_never_returned_in_the_body(client, sign_in):
+    sign_in("claims-native@example.com")
+    response = client.post("/api/v1/auth/refresh", headers={"X-Client-Platform": "native"})
+    assert response.status_code == 200
+    assert response.json()["refresh_token"] is None
+
+
 def test_native_app_gets_and_sends_the_refresh_token_itself(client, sign_in):
     sign_in("native@example.com")
     client.cookies.clear()
