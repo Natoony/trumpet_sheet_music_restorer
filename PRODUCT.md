@@ -1,5 +1,7 @@
 # Product Notes
 
+These are aims, not a list of what is built. The [README](README.md) says what works today.
+
 ## The Pitch
 
 The only tool that takes a crumpled photo, a blurry scan, a recording, or a hummed melody and spits out a clean, engraved B♭ trumpet part you can sight-read tonight.
@@ -15,14 +17,14 @@ Unified pipeline accepting **any musical input** → **publication-grade B♭ tr
 | Input | Handles |
 |-------|---------|
 | Image/PDF | Torn, skewed, blurry, cut-off, multi-page |
-| Audio File | MP3/WAV/FLAC — solo, ensemble, practice room recordings |
+| Audio File | MP3/WAV/FLAC — one melody at a time |
 | Live Mic | Real-time pitch tracking → instant notation |
 | Hum/Sing | Monophonic melody → quantized trumpet part |
 
 ## Core Value Props
 
 1. **Restoration-first OCR** — OpenCV fixes the scan *before* recognition (deskew, de-torn, de-blur, perspective correction)
-2. **Audio-to-Score** — CREPE/ONNX pitch detection + onset detection + rhythm quantization → MusicXML
+2. **Audio-to-Score** — pitch and onset detection on the player's own device, rhythm quantization → MusicXML
 3. **Trumpet-specialized** — Range validation (F#3–G6), transposition (concert↔B♭), idiomatic beaming/articulation
 4. **MuseScore engraving** — Vector PDF output, not bitmap
 5. **Zero-setup web app** — Runs in browser, no install for end users
@@ -44,10 +46,10 @@ Unified pipeline accepting **any musical input** → **publication-grade B♭ tr
 
 ## Moats
 
-1. **Restoration pipeline** — 2+ years of OpenCV tuning for torn/skewed/blurry music
+1. **Restoration pipeline** — OpenCV cleanup for torn/skewed/blurry music
 2. **Trumpet specialization** — Range checks, transposition, mute detection, articulation inference
-3. **Hybrid input** — Fuse photo + audio of same piece → best-of-both transcription
-4. **Data flywheel** — User corrections (opt-in) retrain OMR + pitch models
+3. **Hybrid input** (not built) — Fuse photo + audio of same piece → best-of-both transcription
+4. **Data flywheel** (not built) — User corrections (opt-in) retrain OMR + pitch models
 
 ## Success Metrics
 
@@ -59,8 +61,8 @@ Unified pipeline accepting **any musical input** → **publication-grade B♭ tr
 ## Technical Non-Negotiables
 
 - Python 3.11+ backend (FastAPI + Celery + Redis)
-- React/TypeScript frontend (Vite, Tailwind, shadcn/ui)
+- React/TypeScript frontend (Vite, Tailwind)
 - PostgreSQL + S3 (or local filesystem)
 - WebSocket progress updates
-- Offline-capable PWA for iOS/Android
-- Sub-30s p95 for image, sub-60s for 2-min audio
+- Installable web app, and an iOS app from the same code
+- Aim: under 30s for a page. Today it takes several minutes

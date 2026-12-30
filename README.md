@@ -1,178 +1,98 @@
 # Trumpet Sheet Music Restorer
 
-> Turn a messy scan, a recording, or a hummed melody into a clean B♭ trumpet part you can actually sight-read.
+Photograph a worn page, or record a tune, and get back a clean B♭ trumpet part as a PDF and as MusicXML. It runs in a web browser, and the same code builds an iPhone and iPad app.
 
----
+![A transcribed tune in the app](docs/transcribe.png)
 
-## What This Does
+## What it does
 
-You know the drill: you find a piece you want to play, but the only sheet music available is a blurry photo, a tilted scan, or a recording. Maybe the page is torn, the key signature got cut off, or the rhythm is messy.
+| | Restore a page | Transcribe a recording |
+|---|---|---|
+| You give it | A photo, a scan or a PDF | The microphone, or an audio file |
+| You get | PDF and MusicXML | PDF, MusicXML and MIDI |
+| Where it runs | On the server | In your browser or phone; the recording is never uploaded |
+| Account | Needed | Not needed |
+| Time | Several minutes a page | Seconds |
 
-This tool takes **any** of those inputs and gives you:
-- A **print-ready PDF** engraved by MuseScore (vector, not bitmap)
-- An **editable MusicXML** file you can open in MuseScore, Dorico, Sibelius, whatever
-- Proper B♭ transposition, range checking (F#3–G6), cutoff measure healing
+**Check the result before you play it.** Printed music with one part on each staff works best. Handwriting is usually misread, and a recording must be one melody at a time.
 
-### Input Modes
+## Run it on your computer
 
-| Mode | What It Handles |
-|------|-----------------|
-| **Image/PDF** | Photos, scans, multi-page PDFs — perspective correction, deskewing, torn edges, blur removal |
-| **Audio File** | MP3, WAV, FLAC, OGG — CREPE pitch detection + rhythm quantization |
-| **Microphone** | Record live in the browser — real-time pitch tracking |
-| **Camera** | Snap a photo directly — grid overlay, auto-flash |
+You need:
 
----
+- Python 3.11 to 3.14. The note reader has no package for 3.15 yet.
+- Node 24 or newer
+- [MuseScore 4](https://musescore.org), which draws the restored PDF
 
-## Quick Start
-
-### Option 1: Docker (easiest, works on any Python version)
+Start the server:
 
 ```bash
-git clone <this-repo>
-cd trumpet_sheet_music_restorer
-docker-compose up -d --build
-# Open http://localhost
-```
-
-### Option 2: Local Dev (Python 3.11 or 3.12 recommended)
-
-**Backend:**
-```bash
+cp .env.example backend/.env    # then change SECRET_KEY
 cd backend
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-**Frontend (separate terminal):**
+Start the app in a second terminal, then open <http://localhost:5173>:
+
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Then open `http://localhost:5173`.
+The first scan also installs the note reader (oemer) and downloads its models, so it takes longer.
 
----
+## Build the iOS app
 
-## How It Works (The Pipeline)
+You need a Mac with Xcode 27. The app runs on iOS 16 or newer.
 
-```
-Input (image/audio/mic)
-       │
-       ▼
-┌─────────────────────┐
-│  Image Pipeline     │  OpenCV: perspective → deskew → de-torn → de-blur
-│  (existing code)    │  OMR: oemer / Audiveris → MusicXML
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  Audio Pipeline     │  CREPE (ONNX) + librosa onset detection
-│  (new)              │  Basic Pitch fallback → rhythm quantization
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  music21 Rebuild    │  B♭ transposition, range check (F#3–G6),
-│  (shared)           │  cutoff healing, idiomatic beaming
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  MuseScore CLI      │  Vector PDF output
-└─────────────────────┘
+```bash
+cd frontend
+npm ci
+VITE_SERVER_URL=https://your-server.example npm run build:ios
+npx cap open ios
 ```
 
----
+In Xcode, choose your team under *Signing & Capabilities*, pick a device and press Run.
 
-## Architecture
+- `VITE_SERVER_URL` is the address of your server, without `/api`. Without it, Transcribe works and scanning does not.
+- The server must allow the app: keep `capacitor://localhost` in `CORS_ORIGINS`.
+- To put it on your own iPhone, a free Apple account is enough. The App Store and TestFlight need the paid Apple Developer Program.
 
-**Backend:** FastAPI + Celery + Redis + PostgreSQL + SQLAlchemy 2.0
-- REST API with JWT auth, rate limiting, API keys
-- 4 Celery queues: `processing`, `image_processing`, `audio_processing`, `engraving`
-- S3-compatible storage (local / AWS S3 / Cloudflare R2 / MinIO)
-- Structured logging (structlog), Prometheus metrics, Sentry
+No Mac? [`ios.yml`](.github/workflows/ios.yml) compiles the app on GitHub after each push to `web-and-ios`, opens it in the simulator and saves a screenshot. That build is not signed, so it cannot be installed on a phone.
 
-**Frontend:** React 18 + TypeScript + Vite + Tailwind CSS
-- PWA with service worker (installable on iOS/Android)
-- WebSocket progress updates + polling fallback
-- PDF.js viewer with zoom/rotate, comparison slider
-- Zustand for state, TanStack Query for server state
+## Test it
 
-**Key Files:**
-```
-backend/
-├── app/
-│   ├── api/v1/            # auth, jobs, users, library
-│   ├── audio/             # transcription.py (CREPE + Basic Pitch)
-│   ├── pipelines/         # image_pipeline.py, audio_pipeline.py
-│   ├── workers/           # Celery tasks
-│   └── models/            # User, Job, Correction, APIKey
-├── requirements.txt
-└── Dockerfile
-
-frontend/
-├── src/
-│   ├── components/        # UI, upload, job, result, layout
-│   ├── pages/             # Home, Upload, JobStatus, Result, Library, Auth, Settings
-│   ├── hooks/             # useJob, useAudioRecorder, useAuth
-│   ├── lib/               # api.ts, websocket.ts, utils
-│   └── store/             # Zustand stores
-└── Dockerfile + nginx.conf
+```bash
+cd backend && pytest                      # server
+cd frontend && npm test                   # note finding, score drawing, sign-in
+cd frontend && npm run build && npm run e2e   # whole app in a real browser
 ```
 
----
+The browser tests start their own server with an empty database. Set `PYTHON` to the interpreter in your `venv`, and `BROWSER_CHANNEL=chrome` or `msedge` to use a browser you already have. They replace the slow note reader with a stand-in; set `E2E_REAL_SCAN=1` to use the real one.
 
-## Python Version Note
+## Known limits
 
-**Use Python 3.11 or 3.12.** 
+- The server cannot send email, so there is no password reset and addresses are not verified.
+- The Docker files are there for a server with Postgres and Celery, but the images have not been built since they were repaired.
+- Scans run one at a time unless you run Celery workers.
 
-Python 3.15 (released late 2024) doesn't have pre-built wheels for many scientific packages on Windows. You'll hit build errors for `numpy`, `opencv`, `onnxruntime`, `tensorflow` unless you have Visual Studio Build Tools installed.
+## Where things are
 
-**Workarounds:**
-- Use Docker (recommended) — handles everything in Linux containers
-- Install VS Build Tools with "Desktop development with C++" workload
-- Use the minimal requirements in `PYTHON_VERSION_REQUIREMENTS.md` (drops CREPE/TensorFlow, uses `basic-pitch` + `opencv-python-headless`)
+| Path | What |
+|---|---|
+| `frontend/src/pages` | The screens |
+| `frontend/src/lib/scribe` | Finding notes in a recording, drawing and editing the score |
+| `frontend/ios` | The Xcode project |
+| `backend/app` | Accounts, uploads and jobs |
+| `restore_trumpet_score.py`, `score_builder.py` | Cleaning, reading and rebuilding a page. Also works from the command line |
+| `app.py` | An older Streamlit screen for the same scanner |
 
----
+More: [how it fits together](ARCHITECTURE.md), [the design](DESIGN.md), [Python versions](PYTHON_VERSION_REQUIREMENTS.md).
 
-## Roadmap / Known Issues
+## Licence
 
-- [ ] Hybrid fusion: combine image + audio of same piece for best transcription
-- [ ] Multi-instrument support (alto sax, clarinet, trombone, flute)
-- [ ] Real-time collaboration / shared editing
-- [ ] Native iOS/Android apps with offline sync
-- [ ] User corrections → model retraining pipeline
-- [ ] MuseScore/Dorico/Finale plugins
-
-**Current limitations:**
-- OMR is experimental — rhythms, rests, dynamics may be wrong. Always review MusicXML in MuseScore before printing.
-- Audio transcription works best for monophonic trumpet. Polyphonic/chordal audio uses Basic Pitch fallback.
-- CREPE requires Python 3.11–3.14 (onnxruntime limitation). On 3.15+, falls back to Basic Pitch.
-
----
-
-## License
-
-MIT — do whatever you want.
-
----
-
-## Acknowledgments
-
-Built on the shoulders of giants:
-- **oemer** — deep learning OMR
-- **CREPE** — pitch estimation
-- **basic-pitch** — polyphonic transcription
-- **music21** — musicology toolkit
-- **MuseScore** — notation software
-- **OpenCV** — computer vision
-- **librosa** — audio analysis
-
----
-
-*Built because I got tired of manually transcribing messy scans. Hope it saves you time too.*
+MIT. Built on oemer, music21, MuseScore, OpenCV, librosa and Capacitor.
