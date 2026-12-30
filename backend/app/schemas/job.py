@@ -101,6 +101,7 @@ class JobResponse(BaseModel):
     id: uuid.UUID
     job_type: JobType
     status: JobStatus
+    title: str
     original_filename: str
     progress: int
     current_step: Optional[str]
@@ -151,6 +152,7 @@ class JobListParams(BaseModel):
 
     status: Optional[JobStatus] = None
     job_type: Optional[JobType] = None
+    search: Optional[str] = Field(default=None, max_length=200)
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0)
     sort_by: str = Field(default="created_at", pattern="^(created_at|updated_at|completed_at)$")

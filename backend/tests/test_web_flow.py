@@ -1,5 +1,6 @@
 """The path a user takes: sign in, upload, watch progress, download."""
 
+import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -86,7 +87,7 @@ def test_image_job_runs_and_downloads(client, sign_in, upload, wait_for, fake_pi
     assert datetime.fromisoformat(job["created_at"]).tzinfo is not None
 
     link = client.get(f"/api/v1/jobs/{job['id']}/download/pdf", headers=headers).json()
-    assert link["filename"] == "Morning Exercise_trumpet_restored.pdf"
+    assert link["filename"] == "Morning Exercise.pdf"
     pdf = client.get(link["url"])
     assert pdf.content == b"%PDF-1.4 test"
     assert pdf.headers["content-type"] == "application/pdf"
@@ -138,6 +139,36 @@ def test_cancelled_job_stays_cancelled(client, sign_in, upload, wait_for, monkey
     assert wait_for(job_id, headers)["status"] == "cancelled"
 
 
+def test_deleting_a_running_job_stops_it(client, sign_in, upload, monkeypatch):
+    started, release, ran_on = threading.Event(), threading.Event(), []
+
+    async def slow(input_path, work_dir, options, progress_callback):
+        started.set()
+        release.wait(5)
+        await progress_callback("omr", 50, "[omr]")
+        ran_on.append(True)
+
+    monkeypatch.setattr(runner, "load_pipeline", lambda job_type: slow)
+    headers = sign_in("delete@example.com")
+    job_id = upload(headers).json()["id"]
+    assert started.wait(5)
+    assert client.delete(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 200
+    release.set()
+    runner.wait_until_idle()
+    assert not ran_on
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 404
+
+
+def test_a_restart_fails_unfinished_jobs(client, sign_in, upload, monkeypatch):
+    monkeypatch.setattr("app.api.v1.jobs.dispatch", lambda job: None)
+    headers = sign_in("restart@example.com")
+    job_id = upload(headers).json()["id"]
+    asyncio.run(runner.fail_interrupted_jobs())
+    job = client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()
+    assert job["status"] == "failed"
+    assert "restarted" in job["error_message"]
+
+
 def test_celery_gets_the_registered_task_and_the_job_id(monkeypatch, client, sign_in, upload):
     from app.config import settings
     from app.workers.celery_app import celery_app
@@ -178,12 +209,26 @@ def test_progress_socket_needs_the_owner(client, sign_in, upload, wait_for, fake
         assert closed.value.code == 1008
 
 
-def test_library_search_and_folders(client, sign_in, upload, wait_for, fake_pipeline):
+def test_jobs_can_be_searched_and_deleted(client, sign_in, upload, wait_for, fake_pipeline):
     headers = sign_in("library@example.com")
-    wait_for(upload(headers, options='{"title": "Haydn Concerto"}').json()["id"], headers)
-    found = client.get("/api/v1/library", params={"search": "haydn"}, headers=headers)
-    assert found.json()["total"] == 1
-    assert client.get("/api/v1/library/folders", headers=headers).json() == []
+    job = wait_for(upload(headers, options='{"title": "Haydn 100%"}').json()["id"], headers)
+    search = lambda text: client.get("/api/v1/jobs", params={"search": text}, headers=headers).json()
+    assert [j["title"] for j in search("haydn 100%")["items"]] == ["Haydn 100%"]
+    assert search("%x")["total"] == 0
+
+    assert client.delete(f"/api/v1/jobs/{job['id']}", headers=sign_in("other@example.com")).status_code == 404
+    assert client.delete(f"/api/v1/jobs/{job['id']}", headers=headers).status_code == 200
+    assert search("haydn")["total"] == 0
+    assert client.get(job["output_pdf_url"]).status_code == 404
+
+
+def test_deleting_an_account_removes_its_files(client, sign_in, upload, wait_for, fake_pipeline):
+    headers = sign_in("leaving@example.com")
+    client.post("/api/v1/auth/api-keys", headers=headers, json={"name": "ci"})
+    job = wait_for(upload(headers).json()["id"], headers)
+    assert client.delete("/api/v1/users/me", headers=headers).status_code == 200
+    assert client.get(job["output_pdf_url"]).status_code == 404
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
 
 
 def test_api_key_can_expire(client, sign_in):

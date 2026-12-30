@@ -4,11 +4,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import UPLOADS_PER_DAY, get_current_user, get_db, require_pro
-from app.models.user import User
+from app.api.v1.jobs import remove_job
+from app.models.job import Job
+from app.models.user import APIKey, RefreshToken, User
 from app.schemas.user import UserProfile, UserUpdate, SubscriptionInfo
 from app.utils.logging import get_logger
 
@@ -23,7 +25,6 @@ async def get_profile(
 ) -> UserProfile:
     """Get current user profile with usage stats."""
     # Calculate usage
-    from app.models.job import Job
     from sqlalchemy import func
 
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -36,7 +37,6 @@ async def get_profile(
     usage_today = result.scalar() or 0
 
     # Count API keys
-    from app.models.user import APIKey
     result = await db.execute(
         select(func.count(APIKey.id)).where(
             APIKey.user_id == user.id,
@@ -115,10 +115,14 @@ async def delete_account(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Delete user account and all data."""
-    # This is a destructive operation - in production, add confirmation
-    await db.delete(user)
+    """Delete the account with every score, uploaded file and key it owns."""
+    user_id = user.id
+    for job in (await db.scalars(select(Job).where(Job.user_id == user_id))).all():
+        await remove_job(job, db)
+    for table in (APIKey, RefreshToken):
+        await db.execute(delete(table).where(table.user_id == user_id))
+    await db.execute(delete(User).where(User.id == user_id))
     await db.commit()
 
-    logger.info("Account deleted", user_id=user.id)
+    logger.info("Account deleted", user_id=user_id)
     return {"message": "Account deleted successfully"}

@@ -29,6 +29,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 @pytest.fixture
 def client():
     # https, because the refresh cookie is marked Secure outside debug mode.
+    app.state.limiter.reset()
     with TestClient(app, base_url="https://testserver") as c:
         yield c
 

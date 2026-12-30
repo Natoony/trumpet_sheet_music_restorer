@@ -10,6 +10,9 @@ from tempfile import TemporaryDirectory
 from typing import Awaitable, Callable
 from uuid import UUID
 
+from sqlalchemy import update
+from sqlalchemy.exc import InvalidRequestError
+
 from app.config import settings
 from app.database import worker_session
 from app.models.job import Job, JobStatus, JobType
@@ -28,7 +31,7 @@ PIPELINES = {
 }
 
 # One at a time: note recognition already uses every CPU core.
-# shortcut: queued jobs are lost if the server restarts, use Celery when that matters.
+# shortcut: a restart fails unfinished jobs, use Celery when that matters.
 _inline = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job")
 
 
@@ -61,6 +64,17 @@ def wait_until_idle() -> None:
     _inline.submit(lambda: None).result()
 
 
+async def fail_interrupted_jobs() -> None:
+    """In-process jobs die with the server, so on startup nothing can still be running."""
+    async with worker_session() as db:
+        await db.execute(
+            update(Job)
+            .where(Job.status.in_((JobStatus.PENDING, JobStatus.QUEUED, JobStatus.PROCESSING)))
+            .values(status=JobStatus.FAILED, error_message="The server restarted while this was running. Please upload it again.")
+        )
+        await db.commit()
+
+
 def load_pipeline(job_type: JobType) -> Callable[..., Awaitable[dict]]:
     # Imported on use, so the API does not load OpenCV and librosa to serve a request.
     module, name = PIPELINES[job_type]
@@ -80,10 +94,16 @@ async def _run_job(job_id: str) -> dict:
             logger.warning("Job skipped", job_id=job_id)
             return {"status": "skipped", "job_id": job_id}
 
-        async def report(step: str, progress: int, log: str = "") -> None:
-            await db.refresh(job, ["status"])
+        async def stop_if_cancelled() -> None:
+            try:
+                await db.refresh(job, ["status"])
+            except InvalidRequestError:  # the row was deleted
+                raise JobCancelled
             if job.status == JobStatus.CANCELLED:
                 raise JobCancelled
+
+        async def report(step: str, progress: int, log: str = "") -> None:
+            await stop_if_cancelled()
             job.current_step = step
             job.progress = progress
             # JSON columns are saved only when reassigned, not when changed in place.
@@ -121,13 +141,10 @@ async def _run_job(job_id: str) -> dict:
                     progress_callback=report,
                 )
 
+            await stop_if_cancelled()
             pdf_key, xml_key = f"outputs/{job_id}/score.pdf", f"outputs/{job_id}/score.musicxml"
             await storage.put(pdf_key, result["pdf_bytes"], "application/pdf")
             await storage.put(xml_key, result["xml_bytes"], "application/vnd.recordare.musicxml+xml")
-
-            await db.refresh(job, ["status"])
-            if job.status == JobStatus.CANCELLED:
-                raise JobCancelled
 
             job.output_pdf_storage_key = pdf_key
             job.output_xml_storage_key = xml_key

@@ -19,7 +19,7 @@ from fastapi import (
     status,
 )
 from pydantic import ValidationError
-from sqlalchemy import select, func
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -31,7 +31,7 @@ from app.api.deps import (
 )
 from app.config import settings
 from app.limiter import limiter
-from app.models.job import Job, JobStatus, JobType
+from app.models.job import Correction, Job, JobStatus, JobType
 from app.models.user import User
 from app.schemas.job import (
     AudioProcessingOptions,
@@ -43,7 +43,7 @@ from app.schemas.job import (
     JobListResponse,
 )
 from app.utils.logging import get_logger
-from app.utils.storage import get_file_url, save_upload_file
+from app.utils.storage import get_file_url, get_storage, save_upload_file
 from app.workers.runner import dispatch, revoke
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -156,6 +156,13 @@ async def list_jobs(
         query = query.where(Job.status == params.status)
     if params.job_type:
         query = query.where(Job.job_type == params.job_type)
+    if params.search:
+        query = query.where(
+            or_(
+                Job.original_filename.icontains(params.search, autoescape=True),
+                Job.options["title"].as_string().icontains(params.search, autoescape=True),
+            )
+        )
 
     # Count total
     count_query = select(func.count()).select_from(query.subquery())
@@ -301,7 +308,7 @@ async def download_pdf(
             detail="Could not generate download URL",
         )
 
-    return {"url": url, "filename": f"{job.original_filename.rsplit('.', 1)[0]}_trumpet_restored.pdf"}
+    return {"url": url, "filename": f"{_title(job)}.pdf"}
 
 
 @router.get("/{job_id}/download/xml")
@@ -331,10 +338,40 @@ async def download_xml(
             detail="Could not generate download URL",
         )
 
-    return {"url": url, "filename": f"{job.original_filename.rsplit('.', 1)[0]}_trumpet.musicxml"}
+    return {"url": url, "filename": f"{_title(job)}.musicxml"}
+
+
+@router.delete("/{job_id}")
+async def delete_job(
+    job_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Delete a job and its files, stopping it first if it is running."""
+    job = await db.get(Job, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
+    await remove_job(job, db)
+    await db.commit()
+    return {"message": "Job deleted"}
 
 
 # Helper functions
+
+
+async def remove_job(job: Job, db: AsyncSession) -> None:
+    """Deletes the job's files and rows. The caller commits."""
+    if job.status not in FINISHED:
+        revoke(job)
+    for key in (job.input_storage_key, job.output_pdf_storage_key, job.output_xml_storage_key):
+        if key:
+            await get_storage().delete(key)
+    await db.execute(delete(Correction).where(Correction.job_id == job.id))
+    await db.execute(delete(Job).where(Job.id == job.id))
+
+
+def _title(job: Job) -> str:
+    return job.options.get("title") or PurePosixPath(job.original_filename).stem.replace("_", " ")
 
 
 def _job_to_response(job: Job) -> JobResponse:
@@ -342,6 +379,7 @@ def _job_to_response(job: Job) -> JobResponse:
         id=job.id,
         job_type=job.job_type,
         status=job.status,
+        title=_title(job),
         original_filename=job.original_filename,
         progress=job.progress,
         current_step=job.current_step,

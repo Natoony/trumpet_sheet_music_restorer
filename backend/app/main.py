@@ -13,8 +13,9 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
-from app.api.v1 import auth, files, jobs, users, library
+from app.api.v1 import auth, files, jobs, users
 from app.config import settings
+from app.workers.runner import fail_interrupted_jobs
 from app.database import close_db, init_db
 from app.limiter import limiter
 from app.middleware.security import (
@@ -42,6 +43,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Initialize storage
     await init_storage()
     logger.info("Storage initialized")
+
+    if settings.JOB_RUNNER == "inline":
+        await fail_interrupted_jobs()
 
     # Initialize Sentry if configured
     if settings.SENTRY_DSN:
@@ -130,7 +134,6 @@ async def health_check() -> dict:
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(jobs.router, prefix=settings.API_PREFIX)
 app.include_router(users.router, prefix=settings.API_PREFIX)
-app.include_router(library.router, prefix=settings.API_PREFIX)
 app.include_router(files.router, prefix=settings.API_PREFIX)
 
 
