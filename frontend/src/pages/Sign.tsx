@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
-import { Check, Field } from '../components/Fields'
+import { Field } from '../components/Fields'
 import { messageOf, Notice } from '../components/Notice'
 import { useSession } from '../lib/session'
 
@@ -34,7 +34,7 @@ export function SignIn() {
   const { status, signIn } = useSession()
   const { state, to } = useDestination()
   const { busy, error, onSubmit } = useSubmit((form) =>
-    signIn(text(form, 'email').trim(), text(form, 'password'), form.has('remember')),
+    signIn(text(form, 'email').trim(), text(form, 'password')),
   )
   if (status === 'in') return <Navigate to={to} replace />
 
@@ -45,7 +45,6 @@ export function SignIn() {
         {error && <Notice>{error}</Notice>}
         <Field label="Email" name="email" type="email" autoComplete="email" autoCapitalize="none" required />
         <Field label="Password" name="password" type="password" autoComplete="current-password" required />
-        <Check label="Keep me signed in on this device" name="remember" defaultChecked />
         <button className="btn btn-primary w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>
       <p className="mt-6">New here? <Link className="link" to="/sign-up" state={state}>Create an account</Link></p>

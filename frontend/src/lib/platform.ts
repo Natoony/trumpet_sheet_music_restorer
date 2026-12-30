@@ -8,6 +8,9 @@ export const isNative = Capacitor.isNativePlatform()
 
 const SERVER = (import.meta.env.VITE_SERVER_URL ?? '').replace(/\/+$/, '')
 
+/** False in an iOS build that was made without VITE_SERVER_URL. */
+export const hasServer = !isNative || SERVER !== ''
+
 /** Turns a server path into a full address. Addresses that are already full stay as they are. */
 export const serverUrl = (path: string) => new URL(path, SERVER || window.location.origin).href
 
@@ -15,7 +18,8 @@ const TOKEN = 'refresh_token'
 
 /** The iOS app keeps its session in the keychain. Browsers use a cookie that scripts cannot read. */
 export const nativeSession = {
-  get: async () => (await SecureStorage.get(TOKEN)) as string | null,
+  // The keychain can refuse, for example on a locked phone. Signing in again is then the way on.
+  get: () => SecureStorage.get(TOKEN).then((token) => token as string | null, () => null),
   set: (token: string) => SecureStorage.set(TOKEN, token, false, false, KeychainAccess.whenUnlockedThisDeviceOnly),
   clear: async () => {
     await SecureStorage.remove(TOKEN)

@@ -1,4 +1,4 @@
-import { isNative, nativeSession, serverUrl } from './platform'
+import { hasServer, isNative, nativeSession, serverUrl } from './platform'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -60,6 +60,7 @@ const PREFIX = '/api/v1'
 const PLATFORM: Record<string, string> = isNative ? { 'X-Client-Platform': 'native' } : {}
 
 async function send(path: string, init: RequestInit): Promise<Response> {
+  if (!hasServer) throw new ApiError('This copy of the app was built without a server address.', 0)
   let response: Response
   try {
     response = await fetch(serverUrl(path), init)
@@ -108,13 +109,13 @@ async function keep(response: Response) {
   if (isNative && token.refresh_token) await nativeSession.set(token.refresh_token)
 }
 
-export async function signIn(email: string, password: string, remember: boolean) {
+export async function signIn(email: string, password: string) {
   await keep(
     await send(`${PREFIX}/auth/login`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', ...PLATFORM },
-      body: JSON.stringify({ email, password, remember_me: remember }),
+      body: JSON.stringify({ email, password }),
     }),
   )
 }
@@ -146,15 +147,12 @@ export function refreshSession(): Promise<void> {
 
 export async function signOut() {
   const stored = isNative ? await nativeSession.get() : null
-  try {
-    await send(`${PREFIX}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { ...PLATFORM, ...(stored ? authHeader(stored) : {}) },
-    })
-  } finally {
-    await forgetSession()
-  }
+  await send(`${PREFIX}/auth/logout`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { ...PLATFORM, ...(stored ? authHeader(stored) : {}) },
+  })
+  await forgetSession()
 }
 
 export async function forgetSession() {

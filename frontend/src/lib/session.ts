@@ -13,23 +13,32 @@ export const queryClient = new QueryClient({
   },
 })
 
-// Only says that a session cookie probably exists, so visitors do not start with a failed request.
+// Which player this browser is signed in as. It holds no secret: the session itself is in a cookie.
+// It saves visitors a failed request, and tells other tabs when the player changes.
 const HINT = 'trumpet-signed-in'
+
+// Earlier versions kept their tokens here, where any script on the page could read them.
+localStorage.removeItem('auth-storage')
 
 interface Session {
   status: 'loading' | 'in' | 'out' | 'offline'
   user: User | null
   start: () => Promise<void>
-  signIn: (email: string, password: string, remember: boolean) => Promise<void>
+  signIn: (email: string, password: string) => Promise<void>
   signUp: (email: string, password: string, name: string) => Promise<void>
   signOut: () => Promise<void>
   deleteAccount: () => Promise<void>
 }
 
+// All tabs share one cookie, so a tab left open would otherwise act as the wrong player.
+window.addEventListener('storage', (event) => {
+  if (event.key === HINT && event.oldValue !== event.newValue) window.location.reload()
+})
+
 export const useSession = create<Session>((set, get) => {
   const enter = async () => {
     const user = await server.api<User>('/users/me')
-    localStorage.setItem(HINT, '1')
+    localStorage.setItem(HINT, String(user.id))
     set({ user, status: 'in' })
   }
   const leave = () => {
@@ -57,22 +66,20 @@ export const useSession = create<Session>((set, get) => {
       }
     },
 
-    signIn: async (email, password, remember) => {
-      await server.signIn(email, password, remember)
+    signIn: async (email, password) => {
+      await server.signIn(email, password)
       await enter()
     },
 
     signUp: async (email, password, name) => {
       await server.api('/auth/register', { method: 'POST', json: { email, password, full_name: name || null } })
-      await get().signIn(email, password, true)
+      await get().signIn(email, password)
     },
 
     signOut: async () => {
-      try {
-        await server.signOut()
-      } finally {
-        leave()
-      }
+      // Only once the server agrees: until then the session would still work on this device.
+      await server.signOut()
+      leave()
     },
 
     deleteAccount: async () => {

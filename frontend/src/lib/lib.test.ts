@@ -51,7 +51,7 @@ describe('sessions', () => {
       return auth === `Bearer ${good}` ? reply(200, { ok: true }) : reply(401, { detail: 'expired' })
     })
     const { api, signIn } = await import('./api')
-    await signIn('a@example.com', 'x', true)
+    await signIn('a@example.com', 'x')
     good = 'expired'
     await Promise.all([api('/jobs'), api('/users/me')])
     expect(calls.filter((c) => c.includes('/refresh'))).toEqual(['/api/v1/auth/refresh none'])
@@ -61,18 +61,30 @@ describe('sessions', () => {
     const fetch = vi.fn(async () => reply(401, { detail: 'Incorrect email or password' }))
     vi.stubGlobal('fetch', fetch)
     const { signIn } = await import('./api')
-    await expect(signIn('a@example.com', 'x', true)).rejects.toThrow('Incorrect email or password')
+    await expect(signIn('a@example.com', 'x')).rejects.toThrow('Incorrect email or password')
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('stays signed in when signing out did not reach the server', async () => {
+    const user = { id: 7 }
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/logout')) throw new TypeError('offline')
+      return reply(200, url.endsWith('/login') ? { access_token: 'one' } : user)
+    })
+    const { useSession } = await import('./session')
+    await useSession.getState().signIn('a@example.com', 'x')
+    await expect(useSession.getState().signOut()).rejects.toThrow(/could not be reached/)
+    expect(useSession.getState().status).toBe('in')
+  })
+
   it('stays signed in when the server cannot be reached', async () => {
-    localStorage.setItem('trumpet-signed-in', '1')
+    localStorage.setItem('trumpet-signed-in', '7')
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('offline')
     })
     const { useSession } = await import('./session')
     await useSession.getState().start()
     expect(useSession.getState().status).toBe('offline')
-    expect(localStorage.getItem('trumpet-signed-in')).toBe('1')
+    expect(localStorage.getItem('trumpet-signed-in')).toBe('7')
   })
 })
