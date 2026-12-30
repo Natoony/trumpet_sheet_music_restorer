@@ -87,6 +87,7 @@ def run_job(job_id: str) -> dict:
 
 async def _run_job(job_id: str) -> dict:
     started = time.monotonic()
+    pdf_key, xml_key = f"outputs/{job_id}/score.pdf", f"outputs/{job_id}/score.musicxml"
 
     async with worker_session() as db:
         job = await db.get(Job, UUID(job_id))
@@ -142,9 +143,9 @@ async def _run_job(job_id: str) -> dict:
                 )
 
             await stop_if_cancelled()
-            pdf_key, xml_key = f"outputs/{job_id}/score.pdf", f"outputs/{job_id}/score.musicxml"
             await storage.put(pdf_key, result["pdf_bytes"], "application/pdf")
             await storage.put(xml_key, result["xml_bytes"], "application/vnd.recordare.musicxml+xml")
+            await stop_if_cancelled()
 
             job.output_pdf_storage_key = pdf_key
             job.output_xml_storage_key = xml_key
@@ -160,6 +161,9 @@ async def _run_job(job_id: str) -> dict:
             job.progress = 100
             job.current_step = "Completed"
         except JobCancelled:
+            # The player may have cancelled or deleted the job while the files were being saved.
+            for key in (pdf_key, xml_key):
+                await get_storage().delete(key)
             logger.info("Job stopped after cancellation", job_id=job_id)
             return {"status": "cancelled", "job_id": job_id}
         except Exception as exc:

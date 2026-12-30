@@ -159,6 +159,28 @@ def test_deleting_a_running_job_stops_it(client, sign_in, upload, monkeypatch):
     assert client.get(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 404
 
 
+def test_files_saved_while_a_job_is_deleted_are_removed(client, sign_in, upload, fake_pipeline, monkeypatch):
+    from app.utils.storage import get_storage
+
+    saved, release = threading.Event(), threading.Event()
+    storage, put = get_storage(), get_storage().put
+
+    async def slow_put(key, data, content_type):
+        await put(key, data, content_type)
+        if key.endswith(".musicxml"):
+            saved.set()
+            release.wait(5)
+
+    headers = sign_in("race@example.com")
+    monkeypatch.setattr(storage, "put", slow_put)
+    job_id = upload(headers).json()["id"]
+    assert saved.wait(5)
+    assert client.delete(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 200
+    release.set()
+    runner.wait_until_idle()
+    assert not (storage.base_path / "outputs" / job_id).exists()
+
+
 def test_a_restart_fails_unfinished_jobs(client, sign_in, upload, monkeypatch):
     monkeypatch.setattr("app.api.v1.jobs.dispatch", lambda job: None)
     headers = sign_in("restart@example.com")

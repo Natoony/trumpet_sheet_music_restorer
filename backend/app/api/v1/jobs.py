@@ -363,11 +363,11 @@ async def remove_job(job: Job, db: AsyncSession) -> None:
     """Deletes the job's files and rows. The caller commits."""
     if job.status not in FINISHED:
         revoke(job)
-    for key in (job.input_storage_key, job.output_pdf_storage_key, job.output_xml_storage_key):
-        if key:
-            await get_storage().delete(key)
     await db.execute(delete(Correction).where(Correction.job_id == job.id))
     await db.execute(delete(Job).where(Job.id == job.id))
+    # Output names are fixed, so files that a running job has just saved go too.
+    for key in (job.input_storage_key, f"outputs/{job.id}/score.pdf", f"outputs/{job.id}/score.musicxml"):
+        await get_storage().delete(key)
 
 
 def _title(job: Job) -> str:
