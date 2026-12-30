@@ -381,7 +381,7 @@ function toMusicXML(events, { title = 'Transcription', bpm = 100, fifths = 0, be
       let marks = (n.tieStop ? '<tied type="stop"/>' : '') + (n.tieStart ? '<tied type="start"/>' : '');
       if (n.tuplet !== null) {
         if (!bar[k - 1] || bar[k - 1].tuplet !== n.tuplet) marks += '<tuplet type="start"/>';
-        if (!bar[k + 1] || bar[k + 1].tuplet !== n.tuplet) marks += '<tupler type="stop"/>';
+        if (!bar[k + 1] || bar[k + 1].tuplet !== n.tuplet) marks += '<tuplet type="stop"/>';
       }
       if (expression && p) {
         const carries = n.slur || (slurOpen && n.tieStart);
