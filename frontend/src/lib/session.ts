@@ -54,7 +54,7 @@ export const useSession = create<Session>((set, get) => {
     start: async () => {
       set({ status: 'loading' })
       try {
-        const known = isNative ? await nativeSession.get() : localStorage.getItem(HINT)
+        const known = isNative ? await nativeSession.get().catch(() => null) : localStorage.getItem(HINT)
         if (!known) return leave()
         await server.refreshSession()
         await enter()

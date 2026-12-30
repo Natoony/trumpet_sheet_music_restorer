@@ -18,8 +18,7 @@ const TOKEN = 'refresh_token'
 
 /** The iOS app keeps its session in the keychain. Browsers use a cookie that scripts cannot read. */
 export const nativeSession = {
-  // The keychain can refuse, for example on a locked phone. Signing in again is then the way on.
-  get: () => SecureStorage.get(TOKEN).then((token) => token as string | null, () => null),
+  get: async () => (await SecureStorage.get(TOKEN)) as string | null,
   set: (token: string) => SecureStorage.set(TOKEN, token, false, false, KeychainAccess.whenUnlockedThisDeviceOnly),
   clear: async () => {
     await SecureStorage.remove(TOKEN)
