@@ -1,0 +1,70 @@
+# Compiles the iOS app for the simulator, starts it and takes a screenshot.
+# Nothing is signed, so the result cannot be installed on a phone.
+name: iOS build
+
+on:
+  push:
+    branches: [web-and-ios]
+    paths: [frontend/**, .github/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: xcode-27 # a standard runner, free for public repositories
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:ios
+
+      - name: Compile
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild build \
+            -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E '^(/.*(error|warning):|\*\*)' \
+            || { grep -E 'error:' build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
+
+      - name: Start it in the simulator
+        run: |
+          device=$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$device" com.natoony.trumpetrestorer
+          for attempt in 1 2 3 4 5 6; do
+            sleep 10
+            xcrun simctl io "$device" screenshot screenshot.png
+            swift ../.github/scripts/find-text.swift screenshot.png "Create an account" && exit 0
+          done
+          echo '::error::The first screen did not appear'
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-screenshot
+          path: frontend/screenshot.png
+          if-no-files-found: ignore
+          retention-days: 14
