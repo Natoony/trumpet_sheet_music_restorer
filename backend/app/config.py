@@ -82,7 +82,10 @@ class Settings(BaseSettings):
     RATE_LIMIT_UPLOADS_PER_DAY_PRO: int = 500
 
     # CORS
-    CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
+    CORS_ORIGINS: List[str] = [
+        "http://localhost:5173",
+        "capacitor://localhost",  # the iOS app
+    ]
     CORS_ALLOW_CREDENTIALS: bool = True
 
     # Frontend URL (for email links, etc.)

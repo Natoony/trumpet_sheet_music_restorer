@@ -34,7 +34,7 @@ export default defineConfig(({ mode }) => ({
       },
     }),
   ],
-  build: { target: 'es2022' },
+  build: { target: 'es2022', outDir: mode === 'ios' ? 'dist-ios' : 'dist' },
   worker: { format: 'es' },
   server: {
     // API_URL lets the tests use a server on another port.
