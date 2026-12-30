@@ -16,7 +16,6 @@ celery_app = Celery(
     include=[
         "app.workers.image_tasks",
         "app.workers.audio_tasks",
-        "app.workers.engrave_tasks",
     ],
 )
 
@@ -35,9 +34,7 @@ celery_app.conf.update(
     task_routes={
         "app.workers.image_tasks.*": {"queue": "image_processing"},
         "app.workers.audio_tasks.*": {"queue": "audio_processing"},
-        "app.workers.engrave_tasks.*": {"queue": "engraving"},
     },
-    beat_schedule={},
 )
 
 
