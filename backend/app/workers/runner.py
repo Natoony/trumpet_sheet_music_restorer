@@ -12,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy import update
 from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import settings
 from app.database import worker_session
@@ -103,6 +104,19 @@ async def _run_job(job_id: str) -> dict:
             if job.status == JobStatus.CANCELLED:
                 raise JobCancelled
 
+        async def save() -> None:
+            try:
+                await db.commit()
+            except StaleDataError:  # the row was deleted a moment ago
+                await db.rollback()
+                raise JobCancelled
+
+        async def discard() -> dict:
+            for key in (pdf_key, xml_key):
+                await get_storage().delete(key)
+            logger.info("Job stopped after cancellation", job_id=job_id)
+            return {"status": "cancelled", "job_id": job_id}
+
         async def report(step: str, progress: int, log: str = "") -> None:
             await stop_if_cancelled()
             job.current_step = step
@@ -112,7 +126,7 @@ async def _run_job(job_id: str) -> dict:
                 job.steps_completed = [*job.steps_completed, step]
             if log:
                 job.logs = [*job.logs, log]
-            await db.commit()
+            await save()
 
         try:
             job.status = JobStatus.PROCESSING
@@ -162,10 +176,7 @@ async def _run_job(job_id: str) -> dict:
             job.current_step = "Completed"
         except JobCancelled:
             # The player may have cancelled or deleted the job while the files were being saved.
-            for key in (pdf_key, xml_key):
-                await get_storage().delete(key)
-            logger.info("Job stopped after cancellation", job_id=job_id)
-            return {"status": "cancelled", "job_id": job_id}
+            return await discard()
         except Exception as exc:
             logger.exception("Job failed", job_id=job_id)
             job.status = JobStatus.FAILED
@@ -173,5 +184,8 @@ async def _run_job(job_id: str) -> dict:
 
         job.completed_at = datetime.now(timezone.utc)
         job.duration_seconds = time.monotonic() - started
-        await db.commit()
+        try:
+            await save()
+        except JobCancelled:
+            return await discard()
         return {"status": job.status.value, "job_id": job_id}

@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import UPLOADS_PER_DAY, get_current_user, get_db, require_pro
-from app.api.v1.jobs import remove_job
+from app.api.v1.jobs import delete_files, remove_job
 from app.models.job import Job
 from app.models.user import APIKey, RefreshToken, User
 from app.schemas.user import UserProfile, UserUpdate, SubscriptionInfo
@@ -117,12 +117,14 @@ async def delete_account(
 ) -> dict:
     """Delete the account with every score, uploaded file and key it owns."""
     user_id = user.id
+    files: list[str] = []
     for job in (await db.scalars(select(Job).where(Job.user_id == user_id))).all():
-        await remove_job(job, db)
+        files += await remove_job(job, db)
     for table in (APIKey, RefreshToken):
         await db.execute(delete(table).where(table.user_id == user_id))
     await db.execute(delete(User).where(User.id == user_id))
     await db.commit()
+    await delete_files(files)
 
     logger.info("Account deleted", user_id=user_id)
     return {"message": "Account deleted successfully"}

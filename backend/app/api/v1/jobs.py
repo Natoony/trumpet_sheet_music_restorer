@@ -351,22 +351,32 @@ async def delete_job(
     job = await db.get(Job, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
-    await remove_job(job, db)
+    files = await remove_job(job, db)
     await db.commit()
+    await delete_files(files)
     return {"message": "Job deleted"}
 
 
 # Helper functions
 
 
-async def remove_job(job: Job, db: AsyncSession) -> None:
-    """Deletes the job's files and rows. The caller commits."""
+async def remove_job(job: Job, db: AsyncSession) -> list[str]:
+    """
+    Deletes the job's rows and returns the names of its files.
+
+    The caller commits and only then deletes the files. A job that is just
+    finishing either saved first, and its files go here, or finds its row gone
+    and removes them itself.
+    """
     if job.status not in FINISHED:
         revoke(job)
     await db.execute(delete(Correction).where(Correction.job_id == job.id))
     await db.execute(delete(Job).where(Job.id == job.id))
-    # Output names are fixed, so files that a running job has just saved go too.
-    for key in (job.input_storage_key, f"outputs/{job.id}/score.pdf", f"outputs/{job.id}/score.musicxml"):
+    return [job.input_storage_key, f"outputs/{job.id}/score.pdf", f"outputs/{job.id}/score.musicxml"]
+
+
+async def delete_files(keys: list[str]) -> None:
+    for key in keys:
         await get_storage().delete(key)
 
 

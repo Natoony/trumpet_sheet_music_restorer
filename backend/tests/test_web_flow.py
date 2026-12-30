@@ -181,6 +181,53 @@ def test_files_saved_while_a_job_is_deleted_are_removed(client, sign_in, upload,
     assert not (storage.base_path / "outputs" / job_id).exists()
 
 
+def test_a_job_deleted_just_before_its_last_save_leaves_no_files(client, sign_in, upload, fake_pipeline, monkeypatch):
+    from app.utils.storage import get_storage
+
+    headers = sign_in("last@example.com")
+    deleted = []
+
+    class Clock:
+        """Deletes the job at the last thing it does before its final save."""
+
+        @staticmethod
+        def monotonic():
+            if deleted:
+                assert client.delete(f"/api/v1/jobs/{deleted[0]}", headers=headers).status_code == 200
+            return 0.0
+
+    monkeypatch.setattr("app.api.v1.jobs.dispatch", lambda job: None)
+    job_id = upload(headers).json()["id"]
+    monkeypatch.setattr(runner, "time", Clock)
+    put = get_storage().put
+
+    async def last_put(key, data, content_type):
+        await put(key, data, content_type)
+        if key.endswith(".musicxml"):
+            deleted.append(job_id)
+
+    monkeypatch.setattr(get_storage(), "put", last_put)
+    assert asyncio.run(runner._run_job(job_id))["status"] == "cancelled"
+    assert not (get_storage().base_path / "outputs" / job_id).exists()
+
+
+def test_a_token_from_before_the_account_existed_is_refused(client, sign_in):
+    from sqlalchemy import update
+
+    from app.models.user import User
+
+    async def recreate():
+        async with runner.worker_session() as db:
+            later = datetime.now(timezone.utc) + timedelta(hours=1)
+            await db.execute(update(User).where(User.email == "reused@example.com").values(created_at=later))
+            await db.commit()
+
+    headers = sign_in("reused@example.com")
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+    asyncio.run(recreate())
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+
+
 def test_a_restart_fails_unfinished_jobs(client, sign_in, upload, monkeypatch):
     monkeypatch.setattr("app.api.v1.jobs.dispatch", lambda job: None)
     headers = sign_in("restart@example.com")

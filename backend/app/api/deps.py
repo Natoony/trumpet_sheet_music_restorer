@@ -96,7 +96,8 @@ async def user_from_access_token(token: str, db: AsyncSession) -> User:
         )
 
     user = await db.get(User, payload.sub)
-    if not user:
+    # SQLite gives a deleted account's id to the next one, so an older token is someone else's.
+    if not user or payload.iat < int(user.created_at.timestamp()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
