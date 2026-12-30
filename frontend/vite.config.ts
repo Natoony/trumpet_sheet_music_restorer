@@ -1,85 +1,44 @@
-import { defineConfig } from 'vite'
+/// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
-import path from 'path'
+import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-export default defineConfig({
+// `npm run build:ios` uses the "ios" mode, which leaves out the service worker:
+// inside the app it would go on serving old files after an update.
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     VitePWA({
+      disable: mode === 'ios',
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png'],
+      injectRegister: null,
+      includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Trumpet Sheet Music Restorer',
-        short_name: 'TrumpetRestorer',
-        description: 'Transform any musical input into pristine B-flat trumpet sheet music',
-        theme_color: '#1B2A24',
+        name: 'Trumpet Restorer',
+        short_name: 'Trumpet',
+        description: 'Clean B♭ trumpet parts from worn pages and recordings',
+        theme_color: '#F6F3EC',
         background_color: '#F6F3EC',
         display: 'standalone',
-        scope: '/',
-        start_url: '/',
         icons: [
-          {
-            src: '/icon-192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any maskable'
-          },
-          {
-            src: '/icon-512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any maskable'
-          }
-        ]
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/api\./,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: { maxEntries: 100, maxAgeSeconds: 86400 },
-              networkTimeoutSeconds: 10
-            }
-          }
-        ]
-      }
-    })
-  ],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://localhost:8000',
-        changeOrigin: true,
+        globPatterns: ['**/*.{js,mjs,css,html,png,svg,woff2}'],
+        globIgnores: ['**/{html2canvas,purify,index.es}*'], // parts of jsPDF that are never used
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/api\//],
       },
-      '/ws': {
-        target: 'ws://localhost:8000',
-        ws: true,
-      }
-    }
+    }),
+  ],
+  build: { target: 'es2022' },
+  worker: { format: 'es' },
+  server: {
+    // API_URL lets the tests use a server on another port.
+    proxy: { '/api': { target: process.env.API_URL ?? 'http://localhost:8000', ws: true } },
   },
-  build: {
-    outDir: 'dist',
-    sourcemap: true,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom', 'react-router-dom'],
-          query: ['@tanstack/react-query'],
-          ui: ['lucide-react', 'clsx', 'tailwind-merge'],
-          pdf: ['pdfjs-dist'],
-          audio: ['wavesurfer.js'],
-        }
-      }
-    }
-  }
-})
+  test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
+}))

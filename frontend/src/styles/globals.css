@@ -1,0 +1,105 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-paper font-sans text-base leading-relaxed text-ink antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  h1,
+  h2 {
+    @apply font-serif font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  h1 {
+    @apply text-[1.75rem] leading-tight;
+  }
+  h2 {
+    @apply text-xl leading-snug;
+  }
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-brass;
+  }
+  /* Smaller than 16px makes iOS zoom in on a field when it gets focus. */
+  input,
+  select {
+    font-size: 1rem;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded border border-transparent px-5 py-2.5 text-[0.9375rem] font-semibold leading-tight transition-colors;
+  }
+  .btn:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .btn-primary {
+    @apply bg-brass text-sheet enabled:hover:bg-brass-deep;
+  }
+  a.btn-primary:hover {
+    @apply bg-brass-deep;
+  }
+  .btn-secondary {
+    @apply border-line bg-sheet text-ink hover:border-brass;
+  }
+  .btn-quiet {
+    @apply px-3 text-brass-deep hover:bg-brass-pale;
+  }
+  .link {
+    @apply font-semibold text-brass-deep underline decoration-brass/40 underline-offset-4 hover:decoration-brass;
+  }
+
+  .label {
+    @apply mb-1.5 block text-[0.9375rem] font-semibold;
+  }
+  .hint {
+    @apply mt-1.5 text-[0.9375rem] leading-snug text-ink-soft;
+  }
+  .field {
+    @apply block min-h-[48px] w-full rounded border border-line bg-sheet px-3.5 py-2.5 text-ink placeholder:text-ink-soft focus:border-brass focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-brass;
+  }
+  select.field {
+    @apply appearance-none pr-10;
+    background: #fffdf8 url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%234E5D55' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3e%3c/svg%3e") right 0.75rem center / 1.25rem no-repeat;
+  }
+  .check {
+    @apply flex min-h-[44px] cursor-pointer items-start gap-3 py-2.5;
+  }
+  .check input {
+    @apply mt-0.5 h-5 w-5 shrink-0 accent-brass;
+  }
+
+  /* Five lines, 6px apart: the staff. */
+  .staff-rule {
+    height: 25px;
+    background: repeating-linear-gradient(to bottom, theme('colors.line') 0 1px, transparent 1px 6px);
+  }
+
+  .sheet {
+    @apply bg-sheet shadow-sheet;
+  }
+
+  .score .note {
+    cursor: pointer;
+  }
+  .score .note:hover {
+    color: theme('colors.brass.deep');
+  }
+  .score .selected {
+    color: theme('colors.brass.DEFAULT');
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

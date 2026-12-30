@@ -54,9 +54,11 @@ htmlcov/
 
 # Storage
 backend/storage/
-frontend/public/*.png
-!frontend/public/favicon.svg
 
 # IDE/Editor
 .cursor/
 .vs/
+
+# Browser tests
+frontend/test-results/
+frontend/playwright-report/
