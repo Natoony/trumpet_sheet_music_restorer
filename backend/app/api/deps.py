@@ -62,29 +62,30 @@ def record_login_attempt(identifier: str, success: bool) -> None:
         _login_attempts.setdefault(identifier, []).append(now)
 
 
-def get_upload_rate_limit(user: Optional[User]) -> str:
-    """Get the appropriate upload rate limit based on user tier."""
-    if user and user.tier == SubscriptionTier.PRO:
-        return f"{settings.RATE_LIMIT_UPLOADS_PER_DAY_PRO}/day"
-    if user and user.tier == SubscriptionTier.FREE:
-        return f"{settings.RATE_LIMIT_UPLOADS_PER_DAY_FREE}/day"
-    return f"{settings.RATE_LIMIT_UPLOADS_PER_MINUTE}/minute"
+UPLOADS_PER_DAY = {
+    SubscriptionTier.FREE: settings.RATE_LIMIT_UPLOADS_PER_DAY_FREE,
+    SubscriptionTier.PRO: settings.RATE_LIMIT_UPLOADS_PER_DAY_PRO,
+    SubscriptionTier.TEAM: 2000,
+    SubscriptionTier.ENTERPRISE: 10000,
+}
 
 
-async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    db: AsyncSession = Depends(get_db),
-) -> User:
-    """Get current authenticated user from JWT access token."""
-    if not credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+def upload_limit_key(request: Request) -> str:
+    """Counts uploads per user. get_current_user runs first and sets the user."""
+    user = request.state.user
+    return f"{user.tier.value}:{user.id}"
 
+
+def get_upload_rate_limit(key: str) -> str:
+    """The upload limit for a key made by upload_limit_key."""
+    tier = SubscriptionTier(key.split(":")[0])
+    return f"{settings.RATE_LIMIT_UPLOADS_PER_MINUTE}/minute;{UPLOADS_PER_DAY[tier]}/day"
+
+
+async def user_from_access_token(token: str, db: AsyncSession) -> User:
+    """Returns the active user an access token belongs to, or raises HTTPException."""
     try:
-        payload = decode_token(credentials.credentials)
+        payload = decode_token(token)
         if payload.type != "access":
             raise ValueError("Invalid token type")
     except ValueError as e:
@@ -111,7 +112,24 @@ async def get_current_user(
     return user
 
 
+async def get_current_user(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Get current authenticated user from JWT access token."""
+    if not credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    request.state.user = await user_from_access_token(credentials.credentials, db)
+    return request.state.user
+
+
 async def get_current_user_optional(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> Optional[User]:
@@ -119,7 +137,7 @@ async def get_current_user_optional(
     if not credentials:
         return None
     try:
-        return await get_current_user(credentials, db)
+        return await get_current_user(request, credentials, db)
     except HTTPException:
         return None
 
@@ -167,27 +185,23 @@ async def get_current_user_from_api_key(
     return user
 
 
-async def require_tier(
-    required_tiers: list[SubscriptionTier],
-    user: User = Depends(get_current_user),
-) -> User:
-    """Require user to have one of the specified subscription tiers."""
-    if user.tier not in required_tiers:
+def _require_tier(user: User, *tiers: SubscriptionTier) -> User:
+    if user.tier not in tiers:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Requires subscription tier: {', '.join(t.value for t in required_tiers)}",
+            detail=f"Requires subscription tier: {', '.join(t.value for t in tiers)}",
         )
     return user
 
 
 def require_pro(user: User = Depends(get_current_user)) -> User:
     """Require Pro tier or higher."""
-    return require_tier([SubscriptionTier.PRO, SubscriptionTier.TEAM, SubscriptionTier.ENTERPRISE])(user)
+    return _require_tier(user, SubscriptionTier.PRO, SubscriptionTier.TEAM, SubscriptionTier.ENTERPRISE)
 
 
 def require_team(user: User = Depends(get_current_user)) -> User:
     """Require Team tier or higher."""
-    return require_tier([SubscriptionTier.TEAM, SubscriptionTier.ENTERPRISE])(user)
+    return _require_tier(user, SubscriptionTier.TEAM, SubscriptionTier.ENTERPRISE)
 
 
 def get_client_ip(request: Request) -> str:

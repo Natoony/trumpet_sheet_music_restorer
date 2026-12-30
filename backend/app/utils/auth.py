@@ -43,7 +43,7 @@ def create_access_token(user_id: int, expires_delta: Optional[timedelta] = None)
         type="access",
         jti=jti,
     )
-    token = jwt.encode(payload.model_dump(), settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    token = jwt.encode({**payload.model_dump(), "sub": str(user_id)}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return token, jti
 
 
@@ -60,7 +60,7 @@ def create_refresh_token(user_id: int, expires_delta: Optional[timedelta] = None
         type="refresh",
         jti=jti,
     )
-    token = jwt.encode(payload.model_dump(), settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    token = jwt.encode({**payload.model_dump(), "sub": str(user_id)}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return token, jti
 
 

@@ -1,15 +1,14 @@
 """User profile and settings API routes."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db, require_pro
-from app.config import settings
-from app.models.user import User, SubscriptionTier
+from app.api.deps import UPLOADS_PER_DAY, get_current_user, get_db, require_pro
+from app.models.user import User
 from app.schemas.user import UserProfile, UserUpdate, SubscriptionInfo
 from app.utils.logging import get_logger
 
@@ -36,13 +35,6 @@ async def get_profile(
     )
     usage_today = result.scalar() or 0
 
-    usage_limit = {
-        SubscriptionTier.FREE: settings.RATE_LIMIT_UPLOADS_PER_DAY_FREE,
-        SubscriptionTier.PRO: settings.RATE_LIMIT_UPLOADS_PER_DAY_PRO,
-        SubscriptionTier.TEAM: 2000,
-        SubscriptionTier.ENTERPRISE: 10000,
-    }.get(user.tier, settings.RATE_LIMIT_UPLOADS_PER_DAY_FREE)
-
     # Count API keys
     from app.models.user import APIKey
     result = await db.execute(
@@ -64,7 +56,7 @@ async def get_profile(
         created_at=user.created_at,
         last_login_at=user.last_login_at,
         usage_today=usage_today,
-        usage_limit=usage_limit,
+        usage_limit=UPLOADS_PER_DAY[user.tier],
         subscription_expires_at=user.subscription_expires_at,
         api_keys_count=api_keys_count,
     )
@@ -111,7 +103,7 @@ async def cancel_subscription(
     """Cancel subscription (downgrade to free at period end)."""
     # TODO: Integrate with Stripe
     # For now, just mark for cancellation
-    user.subscription_expires_at = datetime.now(timezone.utc) + 30 * 24 * 3600  # 30 days
+    user.subscription_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
     await db.commit()
 
     logger.info("Subscription cancelled", user_id=user.id)

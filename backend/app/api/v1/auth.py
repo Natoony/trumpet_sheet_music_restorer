@@ -3,15 +3,15 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import EmailStr
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import check_login_rate_limit, get_current_user, get_db, record_login_attempt
 from app.config import settings
-from app.models.user import User, RefreshToken, SubscriptionTier
+from app.limiter import limiter
+from app.models.user import APIKey, User, RefreshToken, SubscriptionTier
 from app.schemas.user import (
     LoginRequest,
     RegisterRequest,
@@ -28,8 +28,7 @@ from app.utils.auth import (
     create_access_token,
     create_refresh_token,
     decode_token,
-    generate_verification_token,
-    get_password_reset_token_expiry,
+    generate_api_key,
     hash_password,
     hash_token,
     validate_password_strength,
@@ -42,9 +41,52 @@ logger = get_logger(__name__)
 
 security = HTTPBearer(auto_error=False)
 
+EMAIL_UNAVAILABLE = HTTPException(
+    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+    detail="This server cannot send email yet",
+)
+
+
+def _issue_tokens(user: User, response: Response, db: AsyncSession, platform: Optional[str]) -> Token:
+    """
+    Creates an access and a refresh token for a user.
+
+    Browsers get the refresh token only as an HttpOnly cookie, out of reach of
+    page scripts. The native app cannot use that cookie, because its pages come
+    from another origin, so it gets the token in the body for its keychain.
+    """
+    access_token, _ = create_access_token(user.id)
+    refresh_token, _ = create_refresh_token(user.id)
+    lifetime = timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_token(refresh_token),
+            expires_at=datetime.now(timezone.utc) + lifetime,
+        )
+    )
+
+    native = platform == "native"
+    if not native:
+        response.set_cookie(
+            key="refresh_token",
+            value=refresh_token,
+            httponly=True,
+            secure=not settings.DEBUG,
+            samesite="strict",
+            max_age=int(lifetime.total_seconds()),
+        )
+    return Token(
+        access_token=access_token,
+        refresh_token=refresh_token if native else None,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/minute")
 async def register(
+    request: Request,
     data: RegisterRequest,
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -72,23 +114,23 @@ async def register(
         full_name=data.full_name,
         tier=SubscriptionTier.FREE,
         is_verified=False,
-        email_verification_token=generate_verification_token(),
     )
     db.add(user)
     await db.commit()
     await db.refresh(user)
 
-    # TODO: Send verification email
-    logger.info("User registered", user_id=user.id, email=user.email)
+    logger.info("User registered", user_id=user.id)
 
     return user
 
 
 @router.post("/login", response_model=Token)
+@limiter.limit("20/minute")
 async def login(
     data: LoginRequest,
     request: Request,
     response: Response,
+    platform: Optional[str] = Header(None, alias="X-Client-Platform"),
     db: AsyncSession = Depends(get_db),
 ) -> Token:
     """Login with email and password."""
@@ -118,63 +160,24 @@ async def login(
             detail="Account is deactivated",
         )
 
-    if not user.is_verified:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Email not verified. Please check your email and verify your account.",
-        )
-
-    # Create tokens
-    access_token, access_jti = create_access_token(user.id)
-    refresh_token, refresh_jti = create_refresh_token(user.id)
-
-    # Store refresh token
-    refresh_token_record = RefreshToken(
-        user_id=user.id,
-        token_hash=hash_token(refresh_token),
-        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-    )
-    db.add(refresh_token_record)
-
-    # Update last login
     user.last_login_at = datetime.now(timezone.utc)
+    tokens = _issue_tokens(user, response, db, platform)
     await db.commit()
 
-    # Set refresh token as HttpOnly cookie
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        secure=not settings.DEBUG,
-        samesite="strict",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
-        path="/",
-    )
-
     logger.info("User logged in", user_id=user.id, ip=client_ip)
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-    )
+    return tokens
 
 
 @router.post("/refresh", response_model=Token)
-async def refresh_token(
+async def refresh(
     response: Response,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    cookie_token: Optional[str] = Cookie(None, alias="refresh_token"),
+    platform: Optional[str] = Header(None, alias="X-Client-Platform"),
     db: AsyncSession = Depends(get_db),
 ) -> Token:
-    """Refresh access token using refresh token (from cookie or Authorization header)."""
-    # Try cookie first, then Authorization header
-    refresh_token = None
-    if credentials:
-        refresh_token = credentials.credentials
-    else:
-        # Cookie would be handled by FastAPI's Cookie() parameter
-        # For simplicity, we'll use the header approach
-        pass
-
+    """Swap a refresh token (cookie, or Authorization header in the native app) for new tokens."""
+    refresh_token = credentials.credentials if credentials else cookie_token
     if not refresh_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -214,56 +217,28 @@ async def refresh_token(
             detail="User not found or inactive",
         )
 
-    # Rotate refresh token
+    # Each refresh token works once
     token_record.revoked_at = datetime.now(timezone.utc)
-    new_access_token, _ = create_access_token(user.id)
-    new_refresh_token, _ = create_refresh_token(user.id)
-
-    new_refresh_record = RefreshToken(
-        user_id=user.id,
-        token_hash=hash_token(new_refresh_token),
-        expires_at=datetime.now(timezone.utc) + settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
-    )
-    db.add(new_refresh_record)
+    tokens = _issue_tokens(user, response, db, platform)
     await db.commit()
-
-    response.set_cookie(
-        key="refresh_token",
-        value=new_refresh_token,
-        httponly=True,
-        secure=not settings.DEBUG,
-        samesite="lax",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
-    )
-
-    return Token(
-        access_token=new_access_token,
-        refresh_token=new_refresh_token,
-        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-    )
+    return tokens
 
 
 @router.post("/logout")
 async def logout(
     response: Response,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    cookie_token: Optional[str] = Cookie(None, alias="refresh_token"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Logout and revoke refresh token."""
-    if credentials:
-        try:
-            payload = decode_token(credentials.credentials)
-            if payload.type == "refresh":
-                token_hash = hash_token(credentials.credentials)
-                result = await db.execute(
-                    select(RefreshToken).where(RefreshToken.token_hash == token_hash)
-                )
-                token_record = result.scalar_one_or_none()
-                if token_record:
-                    token_record.revoked_at = datetime.now(timezone.utc)
-                    await db.commit()
-        except ValueError:
-            pass
+    """Revoke the refresh token sent as a cookie or, in the native app, as a header."""
+    sent = [t for t in (cookie_token, credentials and credentials.credentials) if t]
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.token_hash.in_([hash_token(t) for t in sent]), RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    await db.commit()
 
     response.delete_cookie("refresh_token")
     return {"message": "Logged out successfully"}
@@ -295,41 +270,15 @@ async def verify_email(
 
 
 @router.post("/resend-verification")
-async def resend_verification(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Resend verification email."""
-    if user.is_verified:
-        return {"message": "Email already verified"}
-
-    user.email_verification_token = generate_verification_token()
-    await db.commit()
-
-    # TODO: Send verification email
-    logger.info("Verification email resent", user_id=user.id)
-    return {"message": "Verification email sent"}
+async def resend_verification(user: User = Depends(get_current_user)) -> None:
+    """Resend verification email. Unavailable until the server can send email."""
+    raise EMAIL_UNAVAILABLE
 
 
 @router.post("/forgot-password")
-async def forgot_password(
-    data: PasswordResetRequest,
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Request password reset."""
-    result = await db.execute(select(User).where(User.email == data.email))
-    user = result.scalar_one_or_none()
-
-    # Always return success to prevent email enumeration
-    if user:
-        user.password_reset_token = generate_verification_token()
-        user.password_reset_expires = get_password_reset_token_expiry()
-        await db.commit()
-
-        # TODO: Send password reset email
-        logger.info("Password reset requested", user_id=user.id)
-
-    return {"message": "If the email exists, a reset link has been sent"}
+async def forgot_password(data: PasswordResetRequest) -> None:
+    """Request a password reset. Unavailable until the server can send email."""
+    raise EMAIL_UNAVAILABLE
 
 
 @router.post("/reset-password")
@@ -349,6 +298,17 @@ async def reset_password(
             detail="Invalid or expired reset token",
         )
 
+    try:
+        validate_password_strength(data.new_password)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+
+    # Sign out every device that used the old password
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
     user.hashed_password = hash_password(data.new_password)
     user.password_reset_token = None
     user.password_reset_expires = None
@@ -374,13 +334,11 @@ async def create_api_key(
     db: AsyncSession = Depends(get_db),
 ) -> APIKeyCreated:
     """Create a new API key."""
-    from app.utils.auth import generate_api_key
-
     full_key, prefix, key_hash = generate_api_key()
 
     expires_at = None
     if data.expires_in_days:
-        expires_at = datetime.now(timezone.utc) + datetime.timedelta(days=data.expires_in_days)
+        expires_at = datetime.now(timezone.utc) + timedelta(days=data.expires_in_days)
 
     api_key = APIKey(
         user_id=user.id,

@@ -1,17 +1,15 @@
 """Security middleware: security headers, rate limiting, request size limits."""
 
-import time
-import logging
-from collections import defaultdict
-from typing import Callable, Dict, Set
+from typing import Callable, Set
 
-from fastapi import Request, Response, HTTPException, status
+from fastapi import Request, Response, status
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-logger = logging.getLogger(__name__)
+from app.config import settings
+from app.utils.logging import get_logger
 
-# In-memory rate limit store (use Redis in production)
-_rate_limit_store: Dict[str, Dict[str, float]] = defaultdict(dict)
+logger = get_logger(__name__)
 
 # Suspicious paths that should never be accessed directly
 SUSPICIOUS_PATHS: Set[str] = {
@@ -26,8 +24,8 @@ SUSPICIOUS_PATHS: Set[str] = {
     "/.aws/credentials",
 }
 
-# Maximum request body size (10 MB)
-MAX_BODY_SIZE = 10 * 1024 * 1024
+# The upload limit, plus room for the other form fields
+MAX_BODY_SIZE = (settings.MAX_UPLOAD_SIZE_MB + 1) * 1024 * 1024
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -72,10 +70,7 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         content_length = request.headers.get("content-length")
         if content_length and int(content_length) > MAX_BODY_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="Request body too large",
-            )
+            return JSONResponse({"detail": "Request body too large"}, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         return await call_next(request)
 
 
@@ -91,49 +86,7 @@ class SuspiciousPathMiddleware(BaseHTTPMiddleware):
                     path=request.url.path,
                     client=request.client.host if request.client else "unknown",
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Not found",
-                )
-        return await call_next(request)
-
-
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """In-memory rate limiting for auth endpoints (use Redis in production)."""
-
-    def __init__(self, app, max_requests: int = 10, window_seconds: int = 60):
-        super().__init__(app)
-        self.max_requests = max_requests
-        self.window_seconds = window_seconds
-
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        # Only rate limit auth endpoints
-        path = request.url.path
-        if not path.startswith("/api/v1/auth/"):
-            return await call_next(request)
-
-        client_ip = request.client.host if request.client else "unknown"
-        now = time.time()
-        window_start = now - self.window_seconds
-
-        key = f"auth:{client_ip}"
-        store = _rate_limit_store[key]
-        # Clean old entries
-        store = {k: v for k, v in store.items() if v > window_start}
-        _rate_limit_store[key] = store
-
-        if len(store) >= self.max_requests:
-            logger.warning(
-                "rate_limit_exceeded",
-                ip=client_ip,
-                path=path,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many requests. Try again later.",
-            )
-
-        store[str(now)] = now
+                return JSONResponse({"detail": "Not found"}, status.HTTP_404_NOT_FOUND)
         return await call_next(request)
 
 

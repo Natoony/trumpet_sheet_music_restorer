@@ -1,6 +1,7 @@
 """Database configuration and session management."""
 
 from contextlib import asynccontextmanager
+from datetime import timezone
 from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import (
@@ -9,9 +10,10 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy import JSON
+from sqlalchemy import JSON, DateTime, TypeDecorator
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.config import settings
 
@@ -25,7 +27,17 @@ class Base(DeclarativeBase):
     pass
 
 
-_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+class UTCDateTime(TypeDecorator):
+    """A timezone-aware datetime. SQLite drops the zone, so put it back on read."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
 
 _engine_kwargs: dict = {
     "pool_pre_ping": True,
@@ -73,6 +85,20 @@ async def get_db_context() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+@asynccontextmanager
+async def worker_session() -> AsyncGenerator[AsyncSession, None]:
+    """
+    A session on its own engine. Each job runs in a new event loop, and pooled
+    connections cannot move from one loop to another.
+    """
+    worker_engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        async with AsyncSession(worker_engine, expire_on_commit=False) as session:
+            yield session
+    finally:
+        await worker_engine.dispose()
 
 
 async def init_db() -> None:
