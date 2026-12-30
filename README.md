@@ -1,91 +1,178 @@
 # Trumpet Sheet Music Restorer
 
-Takes a torn, blurry, tilted, or cutoff sheet music image or PDF and builds a clean, printable B-flat trumpet PDF. It cleans the scan with OpenCV, runs optical music recognition (OMR) with `oemer` or Audiveris, rebuilds the part with `music21`, and engraves the PDF with MuseScore 4.
+> Turn a messy scan, a recording, or a hummed melody into a clean B♭ trumpet part you can actually sight-read.
 
-It works from what the page shows. It does not generate missing music; cutoff measures are padded with rests so the score compiles, and you can label them with the "Label padded cutoff bars with [cutoff]" checkbox in the sidebar. OMR can still misread notes, so compare the output with the original before printing.
+---
 
-**Accuracy note:** OMR output is experimental. Rhythms, rests, and dynamics may be incorrect or missing. Review and correct the MusicXML in MuseScore before relying on or printing the score.
+## What This Does
 
-The program is a Streamlit web app. Run `app.py` or `restore_trumpet_score.py` to open it in your browser; the app calls the restoration pipeline in `restore_trumpet_score.py`.
+You know the drill: you find a piece you want to play, but the only sheet music available is a blurry photo, a tilted scan, or a recording. Maybe the page is torn, the key signature got cut off, or the rhythm is messy.
 
-## Requirements
+This tool takes **any** of those inputs and gives you:
+- A **print-ready PDF** engraved by MuseScore (vector, not bitmap)
+- An **editable MusicXML** file you can open in MuseScore, Dorico, Sibelius, whatever
+- Proper B♭ transposition, range checking (F#3–G6), cutoff measure healing
 
-- Windows (the setup notes are PowerShell), Python 3.11 or newer. Python 3.12, 3.13 and 3.14 run all parts of the app. Check with `python --version`.
-- **Python 3.15 note:** the app starts on 3.15, but the `oemer` OMR engine cannot install there yet. Its engine (`onnxruntime`) has no package for 3.15. On 3.15, start the app with `py -3.14 app.py` (or `py -3.12 app.py`), or use Audiveris. Python 3.14 is the best single version for your projects right now.
-- MuseScore 4 for the PDF step. It is auto-detected; set the path in the sidebar under Advanced / tool paths if needed.
-- `oemer` (installed on first use) or Audiveris (installed separately) for OMR.
+### Input Modes
 
-## Setup
+| Mode | What It Handles |
+|------|-----------------|
+| **Image/PDF** | Photos, scans, multi-page PDFs — perspective correction, deskewing, torn edges, blur removal |
+| **Audio File** | MP3, WAV, FLAC, OGG — CREPE pitch detection + rhythm quantization |
+| **Microphone** | Record live in the browser — real-time pitch tracking |
+| **Camera** | Snap a photo directly — grid overlay, auto-flash |
 
-Use your normal Python install. You do not need a virtual environment.
+---
 
-**Quick copy-paste (PowerShell):** open PowerShell and paste this block. It goes to the project folder, installs the packages and checks that they import.
+## Quick Start
 
-```powershell
-cd "C:\path\to\trumpet_sheet_music_restorer"
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -c "import cv2, pymupdf, numpy, music21, streamlit; print('all ok')"
+### Option 1: Docker (easiest, works on any Python version)
+
+```bash
+git clone <this-repo>
+cd trumpet_sheet_music_restorer
+docker-compose up -d --build
+# Open http://localhost
 ```
 
-If the last line prints `all ok`, the packages are ready. If `requirements.txt` is missing, use this line in place of `python -m pip install -r requirements.txt`:
+### Option 2: Local Dev (Python 3.11 or 3.12 recommended)
 
-```powershell
-python -m pip install opencv-python numpy pymupdf music21 streamlit
+**Backend:**
+```bash
+cd backend
+python -m venv venv
+source venv/bin/activate  # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --reload
 ```
 
-`oemer` is not in `requirements.txt`. The app installs it the first time it runs OMR. On Python 3.11 to 3.14 this works. On Python 3.15 it fails because `onnxruntime` has no 3.15 package; use `py -3.14 app.py` or Audiveris there.
-
-If you have more than one Python installed, put `py -3.12` (or `py -3.13`, `py -3.14`) in place of `python` in the commands in this README.
-
-You can skip the install commands in the copy-paste block. On the first run, `app.py` and `restore_trumpet_score.py` check for missing packages and install them with pip (`opencv-python`, `numpy`, `pymupdf`, `music21`, `streamlit`; and `oemer` when OMR starts). This needs internet access and can take a few minutes.
-
-## Run the web UI
-
-```powershell
-python app.py
+**Frontend (separate terminal):**
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-Run this from the `trumpet_sheet_music_restorer` folder. `app.py` starts Streamlit for you and opens the app in your browser. Keep the terminal open while you use the app. To stop the app, press Ctrl+C in the terminal or close it. `python -m streamlit run app.py` does the same thing if you prefer it.
+Then open `http://localhost:5173`.
 
-How to use it:
+---
 
-1. Pick **Upload a file** to choose an image or PDF, or **Take a photo** to use your webcam. The browser asks for camera permission the first time; press Allow. Frame the page flat with all four corners visible, then take the photo.
-2. Set the restoration options and score details in the sidebar if you want to change them.
-3. Press **Scan and Restore Score**.
-4. Press **Download PDF** when it is done. **Download MusicXML** is there too if you want to edit the notes in MuseScore.
+## How It Works (The Pipeline)
 
-The result area shows any warnings and the cleaned pages sent to OMR. Files are processed in a temporary folder; nothing is saved to disk by the app.
+```
+Input (image/audio/mic)
+       │
+       ▼
+┌─────────────────────┐
+│  Image Pipeline     │  OpenCV: perspective → deskew → de-torn → de-blur
+│  (existing code)    │  OMR: oemer / Audiveris → MusicXML
+└─────────┬───────────┘
+          │
+          ▼
+┌─────────────────────┐
+│  Audio Pipeline     │  CREPE (ONNX) + librosa onset detection
+│  (new)              │  Basic Pitch fallback → rhythm quantization
+└─────────┬───────────┘
+          │
+          ▼
+┌─────────────────────┐
+│  music21 Rebuild    │  B♭ transposition, range check (F#3–G6),
+│  (shared)           │  cutoff healing, idiomatic beaming
+└─────────┬───────────┘
+          │
+          ▼
+┌─────────────────────┐
+│  MuseScore CLI      │  Vector PDF output
+└─────────────────────┘
+```
 
-## Pipeline
+---
 
-1. **Load:** PDFs are rasterized at 400 DPI; images narrower than 2400 px are upscaled with Lanczos4.
-2. **Clean (OpenCV):** perspective correction, staff-line deskew, torn-edge masking, denoise, shadow removal, sharpening.
-3. **OMR:** `oemer` or Audiveris turns each cleaned page into MusicXML.
-4. **Rebuild (`music21`):** sets treble clef for B-flat trumpet, preserves note timing across gaps and pages, applies the key/time overrides, optionally transposes, pads incomplete measures, and checks the playable range.
-5. **Engrave:** MuseScore 4 CLI writes the final vector PDF.
+## Architecture
 
-## Files
+**Backend:** FastAPI + Celery + Redis + PostgreSQL + SQLAlchemy 2.0
+- REST API with JWT auth, rate limiting, API keys
+- 4 Celery queues: `processing`, `image_processing`, `audio_processing`, `engraving`
+- S3-compatible storage (local / AWS S3 / Cloudflare R2 / MinIO)
+- Structured logging (structlog), Prometheus metrics, Sentry
 
-- `restore_trumpet_score.py` — the restoration pipeline that the UI calls. Running it directly also starts the app.
-- `app.py` — Streamlit UI and entry point. Run it with `python app.py`.
-- `requirements.txt` — Python packages the app installs when they are missing.
-- `.streamlit/config.toml` — colors and font settings for the Streamlit UI.
-- `README.md` — this file.
+**Frontend:** React 18 + TypeScript + Vite + Tailwind CSS
+- PWA with service worker (installable on iOS/Android)
+- WebSocket progress updates + polling fallback
+- PDF.js viewer with zoom/rotate, comparison slider
+- Zustand for state, TanStack Query for server state
 
-## Troubleshooting
+**Key Files:**
+```
+backend/
+├── app/
+│   ├── api/v1/            # auth, jobs, users, library
+│   ├── audio/             # transcription.py (CREPE + Basic Pitch)
+│   ├── pipelines/         # image_pipeline.py, audio_pipeline.py
+│   ├── workers/           # Celery tasks
+│   └── models/            # User, Job, Correction, APIKey
+├── requirements.txt
+└── Dockerfile
 
-- **MuseScore not found:** set the path to `C:\Program Files\MuseScore 4\bin\MuseScore4.exe` in the sidebar under Advanced / tool paths.
-- **`oemer` install fails (`onnxruntime` / `onnxruntime-gpu` has no matching distribution):** you are on Python 3.15. `onnxruntime` supports 3.11 to 3.14 only. Start the app with `py -3.14 app.py` (install it once with `winget install Python.Python.3.14`), or install Audiveris and choose the audiveris OMR engine in Advanced.
-- **`No OMR engine found` but you did install `oemer`:** the app and `oemer` use different Pythons. Install `oemer` in the same Python that starts the app, for example `py -3.14 -m pip install oemer`, then start the app with `py -3.14 app.py`. The error message shows the Python path the app used.
-- **`oemer` install or import fails on Python 3.11 to 3.14:** run `python -m pip install oemer` and read the error. Make sure `python --version` reports 3.11 or newer.
-- **oemer ONNX error (`ConvTranspose` / `pads` must not contain negative values):** this is a failure loading oemer's ONNX model, not an image-size problem. Install its TensorFlow backend and Keras 2 compatibility package in the same Python with `python -m pip install "oemer[tf]" tf-keras`, then retry; the app automatically retries in Keras 2 compatibility mode and handles OpenCV 5's Hough-line and contour formats. Or install Audiveris and choose it under Advanced.
-- **VS Code shows `Import "cv2" could not be resolved` (or `pymupdf`, `numpy`, `music21`):** VS Code uses a different Python than the one where you installed the packages. Run the Quick copy-paste block in PowerShell, find the Python path with `python -c "import sys; print(sys.executable)"`, then press `Ctrl+Shift+P` → **Python: Select Interpreter** and pick that Python. Reload the window with `Ctrl+Shift+P` → **Developer: Reload Window**. The imports are fine if the `all ok` check printed `all ok`.
-- **Python version message on start:** the app needs Python 3.11 or newer. Install a newer Python and start the app with `py -3.12 app.py` (use your installed version number).
-- **Wrong notes or rhythms:** check the warnings in the UI. Try the `audiveris` OMR engine, a higher PDF DPI in Advanced, or a cleaner scan.
+frontend/
+├── src/
+│   ├── components/        # UI, upload, job, result, layout
+│   ├── pages/             # Home, Upload, JobStatus, Result, Library, Auth, Settings
+│   ├── hooks/             # useJob, useAudioRecorder, useAuth
+│   ├── lib/               # api.ts, websocket.ts, utils
+│   └── store/             # Zustand stores
+└── Dockerfile + nginx.conf
+```
 
-## Possible next steps
+---
 
-- Support for more instruments (alto sax, clarinet, trombone, flute).
-- Side-by-side preview of the restored image and the output.
-- A quick editor for flagged cutoff measures before export.
+## Python Version Note
+
+**Use Python 3.11 or 3.12.** 
+
+Python 3.15 (released late 2024) doesn't have pre-built wheels for many scientific packages on Windows. You'll hit build errors for `numpy`, `opencv`, `onnxruntime`, `tensorflow` unless you have Visual Studio Build Tools installed.
+
+**Workarounds:**
+- Use Docker (recommended) — handles everything in Linux containers
+- Install VS Build Tools with "Desktop development with C++" workload
+- Use the minimal requirements in `PYTHON_VERSION_REQUIREMENTS.md` (drops CREPE/TensorFlow, uses `basic-pitch` + `opencv-python-headless`)
+
+---
+
+## Roadmap / Known Issues
+
+- [ ] Hybrid fusion: combine image + audio of same piece for best transcription
+- [ ] Multi-instrument support (alto sax, clarinet, trombone, flute)
+- [ ] Real-time collaboration / shared editing
+- [ ] Native iOS/Android apps with offline sync
+- [ ] User corrections → model retraining pipeline
+- [ ] MuseScore/Dorico/Finale plugins
+
+**Current limitations:**
+- OMR is experimental — rhythms, rests, dynamics may be wrong. Always review MusicXML in MuseScore before printing.
+- Audio transcription works best for monophonic trumpet. Polyphonic/chordal audio uses Basic Pitch fallback.
+- CREPE requires Python 3.11–3.14 (onnxruntime limitation). On 3.15+, falls back to Basic Pitch.
+
+---
+
+## License
+
+MIT — do whatever you want.
+
+---
+
+## Acknowledgments
+
+Built on the shoulders of giants:
+- **oemer** — deep learning OMR
+- **CREPE** — pitch estimation
+- **basic-pitch** — polyphonic transcription
+- **music21** — musicology toolkit
+- **MuseScore** — notation software
+- **OpenCV** — computer vision
+- **librosa** — audio analysis
+
+---
+
+*Built because I got tired of manually transcribing messy scans. Hope it saves you time too.*

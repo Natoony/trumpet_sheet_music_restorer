@@ -6,6 +6,9 @@ from typing import List, Tuple
 import cv2
 import numpy as np
 
+import oemer_patches
+from onnx_fix import patch_onnxruntime
+
 
 def find_lines(
     data: np.ndarray,
@@ -92,6 +95,11 @@ def main() -> None:
     # Patch before importing oemer.ete, which imports find_lines into its modules.
     bbox.find_lines = find_lines
     _patch_opencv_contours()
+    if "--use-tf" not in sys.argv:
+        patch_onnxruntime()
+
+    oemer_patches.apply()
+
     sys.argv = ["oemer", *sys.argv[1:]]
 
     from oemer.ete import main as oemer_main

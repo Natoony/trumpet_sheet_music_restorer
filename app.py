@@ -48,7 +48,7 @@ if not _in_streamlit():
 
 try:
     # restore_trumpet_score installs its own missing packages (opencv-python,
-    # pymupdf, numpy, music21) with pip before it imports them.
+    # pymupdf, numpy) with pip before it imports them.
     import restore_trumpet_score as rts
 except ImportError as exc:
     st.set_page_config(page_title="Trumpet Sheet Music Restorer", layout="centered")
@@ -539,6 +539,7 @@ def run_restoration_pipeline(
     override_time: Optional[str],
     transpose_semitones: int,
     mark_cutoffs: bool,
+    thorough: bool,
     status_container,
 ) -> dict:
     """Runs the full pipeline inside a temp directory and returns output bytes."""
@@ -546,7 +547,6 @@ def run_restoration_pipeline(
     rts.logger.addHandler(log_handler)
 
     try:
-        musescore_bin = rts.find_musescore_executable(musescore_input.strip() or None)
         omr_engine = rts.resolve_omr_engine(engine_choice, audiveris_bin.strip() or "audiveris")
 
         with tempfile.TemporaryDirectory(prefix="trumpet_restore_") as tmp:
@@ -556,7 +556,6 @@ def run_restoration_pipeline(
 
             work_dir = tmp_dir / "work"
             work_dir.mkdir()
-            omr_dir = work_dir / "omr_output"
 
             status_container.write("Loading and normalizing resolution...")
             raw_pages = rts.load_input_pages(
@@ -567,7 +566,7 @@ def run_restoration_pipeline(
                 debug_dir=None,
             )
 
-            xml_pages: List[Path] = []
+            xml_pages: List[List[Path]] = []
             restored_previews: List[bytes] = []
 
             for idx, raw_page in enumerate(raw_pages):
@@ -586,13 +585,19 @@ def run_restoration_pipeline(
                 status_container.write(
                     f"Running OMR ({omr_engine}) on page {idx + 1} of {len(raw_pages)}..."
                 )
-                xml_path = rts.run_omr_on_page(
-                    img_path=clean_page,
-                    omr_out_dir=omr_dir,
+                readings = rts.read_page_with_omr(
+                    raw_img_path=raw_page,
+                    clean_page=clean_page,
+                    work_dir=work_dir,
+                    page_idx=idx,
+                    do_deskew=do_deskew,
+                    do_torn=do_torn,
+                    do_blurry=do_blurry,
                     engine=omr_engine,
                     audiveris_bin=audiveris_bin.strip() or "audiveris",
+                    thorough=thorough,
                 )
-                xml_pages.append(xml_path)
+                xml_pages.append(readings)
 
             status_container.write("Reconstructing B-flat Trumpet score...")
             stem = Path(original_filename).stem
@@ -612,10 +617,17 @@ def run_restoration_pipeline(
             )
 
             status_container.write("Engraving printable PDF with MuseScore...")
-            rts.engrave_pdf(final_xml_path, final_pdf_path, musescore_bin)
+            pdf_bytes = None
+            try:
+                musescore_bin = rts.find_musescore_executable(musescore_input.strip() or None)
+                rts.engrave_pdf(final_xml_path, final_pdf_path, musescore_bin)
+                pdf_bytes = final_pdf_path.read_bytes()
+            except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+                # Keep the minutes of OMR work: the MusicXML is still usable.
+                rts.logger.warning(f"PDF not created: {exc}")
 
             return {
-                "pdf_bytes": final_pdf_path.read_bytes(),
+                "pdf_bytes": pdf_bytes,
                 "pdf_name": final_pdf_path.name,
                 "xml_bytes": final_xml_path.read_bytes(),
                 "xml_name": final_xml_path.name,
@@ -696,16 +708,25 @@ def render_sidebar() -> dict:
         title = st.text_input("Title (optional)", placeholder="Defaults to filename")
         composer = st.text_input("Composer (optional)")
         key_choice = st.selectbox("Key signature", KEY_OPTIONS, index=0)
-        time_choice = st.selectbox("Time signature", TIME_OPTIONS, index=0)
+        time_choice = st.selectbox(
+            "Time signature", TIME_OPTIONS, index=0,
+            help="oemer cannot read time signatures. Set it here for the best result.",
+        )
         transpose_semitones = st.number_input(
             "Transpose (semitones)",
             min_value=-24,
             max_value=24,
             value=0,
             step=1,
-            help="Use 2 to convert Concert C music to written B-flat Trumpet pitch.",
+            help="Moves notes and key signature. Use 2 to convert concert-pitch music to B-flat trumpet.",
         )
         mark_cutoffs = st.checkbox("Label padded cutoff bars with [cutoff]", value=False)
+
+        thorough = st.checkbox(
+            "Thorough mode (more accurate, about twice as slow)",
+            value=True,
+            help="Reads each page from two differently cleaned images and votes bar by bar.",
+        )
 
         with st.expander("Advanced / tool paths"):
             engine_choice = st.selectbox("OMR engine", ["auto", "oemer", "audiveris"], index=0)
@@ -730,6 +751,7 @@ def render_sidebar() -> dict:
         "time_choice": time_choice,
         "transpose_semitones": int(transpose_semitones),
         "mark_cutoffs": mark_cutoffs,
+        "thorough": thorough,
         "engine_choice": engine_choice,
         "dpi": int(dpi),
         "min_width": int(min_width),
@@ -758,7 +780,7 @@ def render_uploaded_panel(file_name: str, file_bytes: bytes, suffix: str, opts: 
             "Scan and Restore Score", type="primary", width="stretch"
         )
         st.caption(
-            "Accuracy mode. oemer usually needs 30-90 seconds per page. "
+            "oemer needs a few minutes per page, longer in thorough mode. "
             "Progress shows below and in your terminal."
         )
 
@@ -781,6 +803,7 @@ def render_uploaded_panel(file_name: str, file_bytes: bytes, suffix: str, opts: 
               <b>Key:</b> {key_text} &nbsp; <b>Time:</b> {time_text}<br>
               <b>Transpose:</b> {transpose_text} &nbsp;
               <b>Cutoff labels:</b> {"on" if opts["mark_cutoffs"] else "off"}
+              <b>Thorough mode:</b> {"on" if opts.get("thorough", False) else "off"}
             </div>
             """,
             unsafe_allow_html=True,
@@ -831,15 +854,18 @@ def render_result(result: dict, original_bytes: bytes, suffix: str) -> None:
 
     dl_col1, dl_col2 = st.columns(2)
     with dl_col1:
-        st.download_button(
-            label="Download PDF",
-            data=result["pdf_bytes"],
-            file_name=result["pdf_name"],
-            mime="application/pdf",
-            type="primary",
-            width="stretch",
-        )
-        st.caption("Ready to print.")
+        if result["pdf_bytes"]:
+            st.download_button(
+                label="Download PDF",
+                data=result["pdf_bytes"],
+                file_name=result["pdf_name"],
+                mime="application/pdf",
+                type="primary",
+                width="stretch",
+            )
+            st.caption("Ready to print.")
+        else:
+            st.error("No PDF was made. Download the MusicXML, or check the MuseScore path.")
     with dl_col2:
         st.download_button(
             label="Download MusicXML",
@@ -989,6 +1015,7 @@ def main() -> None:
                     override_time=override_time,
                     transpose_semitones=opts["transpose_semitones"],
                     mark_cutoffs=opts["mark_cutoffs"],
+                    thorough=opts.get("thorough", False),
                     status_container=status,
                 )
                 st.session_state["scan_result"] = result

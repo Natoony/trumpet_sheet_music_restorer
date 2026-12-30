@@ -46,7 +46,6 @@ install_missing_packages([
     ("cv2", "opencv-python"),
     ("pymupdf", "pymupdf"),
     ("numpy", "numpy"),
-    ("music21", "music21"),
 ])
 
 import cv2
@@ -55,20 +54,8 @@ try:
 except ImportError:  # older PyMuPDF only has the fitz module name
     import fitz
 import numpy as np
-from music21 import (
-    clef,
-    converter,
-    dynamics,
-    expressions,
-    instrument,
-    key,
-    metadata,
-    meter,
-    note,
-    pitch,
-    stream,
-    tempo,
-)
+
+from score_builder import build_score
 
 # Configure clear, informative logging
 logging.basicConfig(
@@ -156,6 +143,50 @@ def _order_quad_points(pts: np.ndarray) -> np.ndarray:
     return rect
 
 
+def find_paper_mask(img: np.ndarray) -> Optional[np.ndarray]:
+    """
+    Returns a mask of the paper when the image shows a real paper boundary
+    (desk, torn edge, scanner lid), or None when there is none.
+
+    A shadow also splits a page into "bright" and "dark", but it fades smoothly.
+    A paper edge is a sharp step. Only a sharp step counts, so shadowed music
+    is never cropped or painted white.
+    """
+    h, w = img.shape[:2]
+    scale = min(1.0, 1000.0 / max(h, w))
+    small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+    # Closing removes the ink, leaving only paper and background brightness.
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    paper = cv2.GaussianBlur(cv2.morphologyEx(small, cv2.MORPH_CLOSE, kernel), (5, 5), 0)
+    _, mask = cv2.threshold(paper, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    ring = np.ones((3, 3), np.uint8)
+    boundary = (cv2.dilate(mask, ring) > 0) & (cv2.erode(mask, ring) == 0)
+    if not boundary.any():
+        return None
+
+    # Brightness change across a few pixels, measured along the split line.
+    step = cv2.morphologyEx(paper, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8))
+    if float(np.median(step[boundary])) < 30:
+        return None
+
+    # Staff lines that carry on into the "background" mean it is shaded page,
+    # not desk (a phone or hand casting a hard-edged shadow).
+    ink = cv2.adaptiveThreshold(
+        small, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 15
+    )
+    lines = cv2.morphologyEx(
+        ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 1))
+    )
+    inside = cv2.dilate(mask, np.ones((25, 25), np.uint8))
+    total = int(np.count_nonzero(lines))
+    if total and np.count_nonzero(lines[inside == 0]) > 0.03 * total:
+        return None
+
+    return cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
 def perspective_dewarp_if_detected(img: np.ndarray) -> np.ndarray:
     """
     Detects if the sheet music was photographed on a darker background at a
@@ -163,21 +194,16 @@ def perspective_dewarp_if_detected(img: np.ndarray) -> np.ndarray:
     a 4-point perspective transform to flatten the sheet.
     """
     h, w = img.shape[:2]
-    img_area = h * w
+    mask = find_paper_mask(img)
+    if mask is None:
+        return img
 
-    blurred = cv2.GaussianBlur(img, (9, 9), 0)
-    _, thresh = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    # Close small gaps caused by torn notches along the paper edge
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))
-    closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
-
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return img
 
     largest = max(contours, key=cv2.contourArea)
-    area_ratio = cv2.contourArea(largest) / float(img_area)
+    area_ratio = cv2.contourArea(largest) / float(h * w)
 
     # Only dewarp if the page clearly sits inside the frame (25% to 92% of image area)
     if not (0.25 <= area_ratio <= 0.92):
@@ -185,112 +211,74 @@ def perspective_dewarp_if_detected(img: np.ndarray) -> np.ndarray:
 
     peri = cv2.arcLength(largest, True)
     approx = cv2.approxPolyDP(largest, 0.02 * peri, True)
+    if len(approx) != 4:
+        return img
 
-    if len(approx) == 4:
-        logger.info("    Detected angled paper boundary; applying 4-point perspective correction...")
-        pts = approx.reshape(4, 2).astype("float32")
-        rect = _order_quad_points(pts)
-        (tl, tr, br, bl) = rect
+    rect = _order_quad_points(approx.reshape(4, 2).astype("float32"))
+    (tl, tr, br, bl) = rect
+    max_w = int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))
+    max_h = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
+    if max_w <= 500 or max_h <= 500:
+        return img
 
-        width_top = np.linalg.norm(tr - tl)
-        width_bot = np.linalg.norm(br - bl)
-        max_w = int(max(width_top, width_bot))
+    logger.info("    Detected angled paper boundary; applying 4-point perspective correction...")
+    dst = np.array(
+        [[0, 0], [max_w - 1, 0], [max_w - 1, max_h - 1], [0, max_h - 1]],
+        dtype="float32",
+    )
+    M = cv2.getPerspectiveTransform(rect, dst)
+    return cv2.warpPerspective(
+        img, M, (max_w, max_h), flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=255,
+    )
 
-        height_right = np.linalg.norm(tr - br)
-        height_left = np.linalg.norm(tl - bl)
-        max_h = int(max(height_right, height_left))
 
-        if max_w > 500 and max_h > 500:
-            dst = np.array(
-                [[0, 0], [max_w - 1, 0], [max_w - 1, max_h - 1], [0, max_h - 1]],
-                dtype="float32",
-            )
-            M = cv2.getPerspectiveTransform(rect, dst)
-            warped = cv2.warpPerspective(
-                img,
-                M,
-                (max_w, max_h),
-                flags=cv2.INTER_CUBIC,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=255,
-            )
-            return warped
+def estimate_skew_angle(img: np.ndarray, limit: float = 15.0) -> float:
+    """
+    Returns the rotation (degrees) that levels the staff lines.
 
-    return img
+    Level staff lines give sharp peaks in the row-by-row ink totals, so the
+    best angle is the one with the highest variance. A coarse pass covers the
+    whole range, then a fine pass refines it. Ink is found with a local
+    threshold so shadows do not count as ink.
+    """
+    h, w = img.shape[:2]
+    scale = min(1.0, 1200.0 / float(w))
+    proxy = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    ink = cv2.adaptiveThreshold(
+        proxy, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 15
+    ) > 0
+    ph, pw = ink.shape
+    center = (pw / 2.0, ph / 2.0)
+
+    def score(angle: float) -> float:
+        M = cv2.getRotationMatrix2D(center, angle, 1.0)
+        rotated = cv2.warpAffine(ink, M, (pw, ph), flags=cv2.INTER_LINEAR, borderValue=0)
+        return float(np.var(np.sum(rotated, axis=1, dtype=np.float64)))
+
+    coarse = max(np.arange(-limit, limit + 0.25, 0.5), key=score)
+    return float(max(np.arange(coarse - 0.5, coarse + 0.525, 0.05), key=score))
 
 
 def precision_deskew(img: np.ndarray) -> np.ndarray:
-    """
-    Two-stage sub-degree deskewing:
-      1. Coarse angle estimation via Probabilistic Hough Line Transform on staff lines.
-      2. Fine angle search (0.1-degree steps) maximizing horizontal projection
-         profile variance so staff lines are razor-horizontal.
-    """
-    img_dewarped = perspective_dewarp_if_detected(img)
-    h, w = img_dewarped.shape[:2]
+    """Flattens the page perspective, then rotates it so staff lines are level."""
+    img = perspective_dewarp_if_detected(img)
+    angle = estimate_skew_angle(img)
+    if abs(angle) < 0.08:
+        return img
 
-    # Stage 1: Coarse Hough estimate
-    edges = cv2.Canny(img_dewarped, 50, 150, apertureSize=3)
-    min_line_len = max(150, w // 6)
-    lines = cv2.HoughLinesP(
-        edges,
-        rho=1,
-        theta=np.pi / 180,
-        threshold=150,
-        minLineLength=min_line_len,
-        maxLineGap=25,
+    logger.info(f"    Deskewing by {angle:+.2f} degrees...")
+    h, w = img.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+    # Grow the canvas so rotation never cuts off notes near the corners.
+    cos, sin = abs(M[0, 0]), abs(M[0, 1])
+    new_w, new_h = int(np.ceil(h * sin + w * cos)), int(np.ceil(h * cos + w * sin))
+    M[0, 2] += (new_w - w) / 2.0
+    M[1, 2] += (new_h - h) / 2.0
+    # Repeating the edge pixels avoids a false "paper edge" around the page.
+    return cv2.warpAffine(
+        img, M, (new_w, new_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
     )
-
-    coarse_angle = 0.0
-    if lines is not None:
-        angles = []
-        # OpenCV 4 returns shape (N, 1, 4); OpenCV 5 returns (N, 4). Flatten both.
-        for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
-            angle = np.degrees(np.arctan2(y2 - y1, x2 - x1))
-            if -20.0 <= angle <= 20.0:
-                angles.append(angle)
-        if angles:
-            coarse_angle = float(np.median(angles))
-
-    # Stage 2: Fine projection-profile optimization on a downscaled binary proxy
-    proxy_scale = min(1.0, 1200.0 / float(w))
-    proxy_w = int(w * proxy_scale)
-    proxy_h = int(h * proxy_scale)
-    proxy = cv2.resize(img_dewarped, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
-    _, proxy_bin = cv2.threshold(proxy, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
-    best_angle = coarse_angle
-    best_score = -1.0
-    candidate_angles = np.arange(coarse_angle - 1.5, coarse_angle + 1.55, 0.1)
-
-    center_proxy = (proxy_w // 2, proxy_h // 2)
-    for ang in candidate_angles:
-        M = cv2.getRotationMatrix2D(center_proxy, float(ang), 1.0)
-        rotated = cv2.warpAffine(
-            proxy_bin, M, (proxy_w, proxy_h), flags=cv2.INTER_NEAREST, borderValue=0
-        )
-        # Horizontal projection profile: variance peaks sharply when staff lines are level
-        row_sums = np.sum(rotated, axis=1, dtype=np.float64)
-        score = float(np.var(row_sums))
-        if score > best_score:
-            best_score = score
-            best_angle = float(ang)
-
-    logger.info(f"    Deskewing by {best_angle:+.2f} degrees...")
-    if abs(best_angle) < 0.05:
-        return img_dewarped
-
-    center = (w // 2, h // 2)
-    M_full = cv2.getRotationMatrix2D(center, best_angle, 1.0)
-    deskewed = cv2.warpAffine(
-        img_dewarped,
-        M_full,
-        (w, h),
-        flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=255,
-    )
-    return deskewed
 
 
 def mask_torn_paper_edges(img: np.ndarray) -> np.ndarray:
@@ -300,42 +288,26 @@ def mask_torn_paper_edges(img: np.ndarray) -> np.ndarray:
     notes, clefs, or barlines from ripped paper shadows.
     """
     h, w = img.shape[:2]
+    mask = find_paper_mask(img)
+    if mask is None:
+        return img
 
-    # Identify bright paper region vs dark external background
-    blurred = cv2.GaussianBlur(img, (15, 15), 0)
-    _, paper_mask = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    # Close internal ink gaps so the physical sheet forms one solid mask
-    close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (35, 35))
-    paper_solid = cv2.morphologyEx(paper_mask, cv2.MORPH_CLOSE, close_kernel)
-
-    contours, _ = cv2.findContours(
-        paper_solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return img
+    kept = [c for c in contours if cv2.contourArea(c) >= 0.10 * h * w]
+    if not kept:
+        kept = [max(contours, key=cv2.contourArea)]
 
     clean_mask = np.zeros((h, w), dtype=np.uint8)
-    if contours:
-        # Keep the primary paper sheet contour (and any major detached piece > 10% area)
-        min_piece_area = 0.10 * (h * w)
-        kept = [c for c in contours if cv2.contourArea(c) >= min_piece_area]
-        if not kept:
-            kept = [max(contours, key=cv2.contourArea)]
-
-        cv2.drawContours(clean_mask, kept, -1, 255, thickness=cv2.FILLED)
-
-        # Erode inward slightly (12 px) to strip dark shadow lines along torn paper fibers
-        erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
-        clean_mask = cv2.erode(clean_mask, erode_kernel, iterations=1)
+    cv2.drawContours(clean_mask, kept, -1, 255, thickness=cv2.FILLED)
+    # Erode inward slightly to strip dark shadow lines along torn paper fibers
+    clean_mask = cv2.erode(
+        clean_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    )
 
     result = img.copy()
     result[clean_mask == 0] = 255
-
-    # Also remove extreme border noise strips (within 8 px of image frame edges)
-    result[:8, :] = 255
-    result[-8:, :] = 255
-    result[:, :8] = 255
-    result[:, -8:] = 255
-
     logger.info("    Masked jagged torn borders and external background shadows.")
     return result
 
@@ -509,55 +481,49 @@ def resolve_omr_engine(requested: str, audiveris_bin: str) -> str:
         ) from exc
 
 
+def run_oemer(img_path: Path, page_out: Path) -> List[Path]:
+    """
+    Reads one image with oemer twice: with and without its own page flattening.
+    The second pass reuses the first pass's model output, so it takes seconds.
+    """
+    command = ensure_oemer_installed()
+    if importlib.util.find_spec("oemer") is not None:
+        # The launcher applies the model-loading and recognition fixes.
+        command = [sys.executable, str(Path(__file__).with_name("_oemer_runner.py"))]
+
+    readings: List[Path] = []
+    for name, flags in (("flattened", []), ("as_is", ["--without-deskew"])):
+        out_dir = page_out / name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [*command, str(img_path), "-o", str(out_dir), "--save-cache", *flags]
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            logger.warning(f"  One oemer pass failed (exit code {exc.returncode}); see the terminal.")
+            continue
+        readings.extend(sorted(out_dir.glob("*.musicxml"))[:1])
+    return readings
+
+
 def run_omr_on_page(
     img_path: Path,
     omr_out_dir: Path,
     engine: str,
     audiveris_bin: str,
-) -> Path:
-    """Runs the chosen OMR engine on a single restored page and returns MusicXML path."""
+) -> List[Path]:
+    """Runs the chosen OMR engine on one image and returns its MusicXML readings."""
     page_out = omr_out_dir / img_path.stem
     page_out.mkdir(parents=True, exist_ok=True)
 
     if engine == "oemer":
-        logger.info(f"Running oemer deep-learning OMR on {img_path.name} (this may take 30-90s per page)...")
-        cmd = [*ensure_oemer_installed(), str(img_path), "-o", str(page_out)]
-        try:
-            subprocess.run(cmd, check=True)
-        except subprocess.CalledProcessError as exc:
-            if (
-                importlib.util.find_spec("tensorflow") is None
-                or importlib.util.find_spec("tf_keras") is None
-            ):
-                raise RuntimeError(
-                    "oemer's ONNX Runtime backend failed. To retry with oemer's "
-                    "TensorFlow backend, install TensorFlow and its Keras 2 "
-                    "compatibility package in this Python with "
-                    '`python -m pip install "oemer[tf]" tf-keras` and run the scan again. '
-                    "Alternatively, install Audiveris and select it as the OMR engine."
-                ) from exc
-
-            logger.info(
-                "oemer's ONNX Runtime backend failed; retrying with its TensorFlow "
-                "backend, Keras 2 compatibility mode, and OpenCV line-shape compatibility."
+        logger.info(f"Running oemer on {img_path.name} (this can take a few minutes per page)...")
+        readings = run_oemer(img_path, page_out)
+        if not readings:
+            raise RuntimeError(
+                "oemer could not read this page. The terminal shows its error. Try a "
+                "sharper scan, or install Audiveris and select it as the OMR engine."
             )
-            tf_env = os.environ.copy()
-            tf_env["TF_USE_LEGACY_KERAS"] = "1"
-            runner = Path(__file__).with_name("_oemer_runner.py")
-            tf_cmd = [
-                sys.executable,
-                str(runner),
-                str(img_path),
-                "-o",
-                str(page_out),
-                "--use-tf",
-            ]
-            subprocess.run(tf_cmd, check=True, env=tf_env)
-
-        candidates = list(page_out.glob("*.musicxml")) + list(page_out.glob("*.xml"))
-        if not candidates:
-            raise FileNotFoundError(f"oemer produced no MusicXML output in {page_out}")
-        return candidates[0]
+        return readings
 
     elif engine == "audiveris":
         logger.info(f"Running Audiveris OMR on {img_path.name}...")
@@ -574,178 +540,56 @@ def run_omr_on_page(
         candidates = list(page_out.rglob("*.mxl")) + list(page_out.rglob("*.musicxml"))
         if not candidates:
             raise FileNotFoundError(f"Audiveris produced no MusicXML/MXL output in {page_out}")
-        return candidates[0]
+        return [candidates[0]]
 
     else:
         raise ValueError(f"Unknown OMR engine: {engine}")
 
 
-# ---------------------------------------------------------------------------
-# 4. B-FLAT TRUMPET SCORE RECONSTRUCTION & MEASURE HEALING
-# ---------------------------------------------------------------------------
-
-def parse_key_signature(key_str: str) -> key.KeySignature:
-    """Converts user key string (e.g., 'Bb', 'F#', 'Am', 'C') to music21 KeySignature."""
-    cleaned = key_str.strip()
-    is_minor = cleaned.endswith("m") and len(cleaned) > 1
-    tonic = cleaned[:-1] if is_minor else cleaned
-    # music21 uses '-' for flat and '#' for sharp
-    tonic_m21 = tonic.replace("b", "-")
-    k = key.Key(tonic_m21, "minor" if is_minor else "major")
-    return key.KeySignature(k.sharps)
-
-
-def reconstruct_trumpet_score(
-    xml_paths: List[Path],
-    output_xml_path: Path,
-    title: str,
-    composer: Optional[str] = None,
-    override_key: Optional[str] = None,
-    override_time: Optional[str] = None,
-    transpose_semitones: int = 0,
-    mark_cutoffs: bool = False,
-) -> Path:
+def read_page_with_omr(
+    img_path: Path,
+    clean_page: Path,
+    work_dir: Path,
+    page_idx: int,
+    do_deskew: bool,
+    do_torn: bool,
+    do_blurry: bool,
+    engine: str,
+    audiveris_bin: str,
+    thorough: bool,
+) -> List[Path]:
     """
-    Merges OMR-recognized pages into a single clean B-flat Trumpet part,
-    repairs cutoff/torn measures so barlines align cleanly, restores missing
-    left-edge key/time signatures, and validates trumpet playable range.
+    Returns every OMR reading of a page; score_builder votes on them bar by bar.
+
+    Thorough mode also reads a gently cleaned copy, because sharpening and
+    contrast changes help some scans and hurt others.
     """
-    logger.info("Reconstructing and validating B-flat Trumpet score...")
+    omr_dir = work_dir / "omr_output"
+    images = [clean_page]
+    if thorough and do_blurry:
+        gentle_dir = work_dir / "gentle"
+        gentle_dir.mkdir(exist_ok=True)
+        gentle = preprocess_page(raw_img_path, gentle_dir, page_idx, do_deskew, do_torn, False)
+        # A distinct name keeps the engine's output folders separate.
+        images.append(gentle.rename(gentle.with_name(f"gentle_{gentle.name}")))
 
-    score = stream.Score()
-    md = metadata.Metadata()
-    md.title = title
-    if composer:
-        md.composer = composer
-    score.insert(0, md)
+    readings: List[Path] = []
+    failure: Optional[Exception] = None
+    for image in images:
+        try:
+            readings.extend(run_omr_on_page(image, omr_dir, engine, audiveris_bin))
+        except (RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as exc:
+            failure = exc
+    if not readings:
+        raise failure
+    return readings
 
-    trumpet_part = stream.Part()
-    tpt_inst = instrument.Trumpet()
-    tpt_inst.partName = "B♭ Trumpet"
-    tpt_inst.partAbbreviation = "B♭ Tpt."
-    trumpet_part.insert(0, tpt_inst)
-    trumpet_part.insert(0, clef.TrebleClef())
 
-    # Determine initial Key Signature and Time Signature
-    active_key: Optional[key.KeySignature] = (
-        parse_key_signature(override_key) if override_key else None
-    )
-    active_ts: Optional[meter.TimeSignature] = (
-        meter.TimeSignature(override_time) if override_time else None
-    )
+# ---------------------------------------------------------------------------
+# 4. B-FLAT TRUMPET SCORE RECONSTRUCTION (see score_builder.py)
+# ---------------------------------------------------------------------------
 
-    # First pass: inspect parsed pages to discover detected key/time if not overridden
-    parsed_pages = []
-    for p_idx, xml_file in enumerate(xml_paths):
-        parsed = converter.parse(str(xml_file))
-        parsed_pages.append(parsed)
-
-        if active_key is None:
-            found_keys = list(parsed.recurse().getElementsByClass(key.KeySignature))
-            if found_keys:
-                active_key = key.KeySignature(found_keys[0].sharps)
-                logger.info(f"  Detected Key Signature on page {p_idx + 1}: {active_key.asKey().name}")
-
-        if active_ts is None:
-            found_ts = list(parsed.recurse().getElementsByClass(meter.TimeSignature))
-            if found_ts:
-                active_ts = meter.TimeSignature(found_ts[0].ratioString)
-                logger.info(f"  Detected Time Signature on page {p_idx + 1}: {active_ts.ratioString}")
-
-    if active_key is None:
-        logger.warning("  No Key Signature detected (possibly torn off). Defaulting to C major / 0 sharps.")
-        active_key = key.KeySignature(0)
-    if active_ts is None:
-        logger.warning("  No Time Signature detected (possibly torn off). Defaulting to 4/4.")
-        active_ts = meter.TimeSignature("4/4")
-
-    trumpet_part.insert(0, active_key)
-    trumpet_part.insert(0, active_ts)
-
-    # Extract musical events across all pages in sequential order
-    flat_stream = stream.Stream()
-    flat_stream.insert(0, active_key)
-    flat_stream.insert(0, active_ts)
-
-    page_offset = 0.0
-    for p_idx, parsed in enumerate(parsed_pages):
-        # Take the primary part if OMR split staff lines accidentally
-        src_part = parsed.parts[0] if len(parsed.parts) > 0 else parsed
-
-        for el in src_part.recurse():
-            el_offset = page_offset + el.getOffsetInHierarchy(src_part)
-            if isinstance(el, (note.Note, note.Rest)):
-                el_copy = el
-                if transpose_semitones != 0 and isinstance(el_copy, note.Note):
-                    el_copy = el_copy.transpose(transpose_semitones)
-                flat_stream.insert(el_offset, el_copy)
-            elif isinstance(el, dynamics.Dynamic):
-                flat_stream.insert(el_offset, el)
-            elif isinstance(el, tempo.MetronomeMark):
-                flat_stream.insert(el_offset, el)
-            elif isinstance(el, meter.TimeSignature) and override_time is None:
-                # Honor mid-piece time signature changes if detected
-                if el.ratioString != active_ts.ratioString:
-                    active_ts = meter.TimeSignature(el.ratioString)
-                    flat_stream.insert(el_offset, active_ts)
-            elif isinstance(el, key.KeySignature) and override_key is None:
-                if el.sharps != active_key.sharps:
-                    active_key = key.KeySignature(el.sharps)
-                    flat_stream.insert(el_offset, active_key)
-
-        page_offset += src_part.duration.quarterLength
-
-    # Build clean measures
-    measured_stream = flat_stream.makeMeasures()
-
-    # Second pass: heal torn/cutoff measures & validate B-flat Trumpet range
-    # Standard written B-flat Trumpet range: F#3 (MIDI 54) to G6 (MIDI 91)
-    MIN_TPT_MIDI = 54  # F#3
-    MAX_TPT_MIDI = 91  # G6
-    current_bar_len = active_ts.barDuration.quarterLength
-    healed_count = 0
-
-    for m in measured_stream.getElementsByClass(stream.Measure):
-        if m.timeSignature is not None:
-            current_bar_len = m.timeSignature.barDuration.quarterLength
-
-        m_dur = m.duration.quarterLength
-        diff = current_bar_len - m_dur
-
-        # Heal short/cutoff measures by padding with clean rests
-        if diff > 1e-4:
-            pad_rest = note.Rest(quarterLength=round(diff, 4))
-            m.append(pad_rest)
-            if mark_cutoffs:
-                te = expressions.TextExpression("[cutoff]")
-                te.style.fontSize = 8
-                m.insert(m_dur, te)
-            healed_count += 1
-
-        # Range sanity check for OMR smudge hallucinations
-        for n in m.notes:
-            if isinstance(n, note.Note):
-                if n.pitch.midi < MIN_TPT_MIDI or n.pitch.midi > MAX_TPT_MIDI:
-                    logger.warning(
-                        f"  Range check (Measure {m.number}): written {n.nameWithOctave} "
-                        f"is outside standard trumpet range (F#3-G6) — check for torn-edge smudge."
-                    )
-
-        trumpet_part.append(m)
-
-    if healed_count > 0:
-        logger.info(f"  Healed {healed_count} incomplete/cutoff measure(s) with rest padding.")
-
-    # Auto-beam notes cleanly according to the time signature
-    try:
-        trumpet_part.makeBeams(inPlace=True)
-    except Exception as exc:
-        logger.debug(f"  Skipping auto-beaming due to irregular tuplets: {exc}")
-
-    score.insert(0, trumpet_part)
-    score.write("musicxml", fp=str(output_xml_path))
-    logger.info(f"Saved clean MusicXML score to: {output_xml_path}")
-    return output_xml_path
+reconstruct_trumpet_score = build_score
 
 
 # ---------------------------------------------------------------------------
