@@ -247,7 +247,7 @@ def estimate_skew_angle(img: np.ndarray, limit: float = 15.0) -> float:
     proxy = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     ink = cv2.adaptiveThreshold(
         proxy, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 15
-    ) > 0
+    )
     ph, pw = ink.shape
     center = (pw / 2.0, ph / 2.0)
 
