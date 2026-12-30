@@ -481,6 +481,16 @@ def resolve_omr_engine(requested: str, audiveris_bin: str) -> str:
         ) from exc
 
 
+def _python_beside(command: str) -> Optional[str]:
+    """Returns the Python that owns a pip console command, or None when it is not found."""
+    scripts = Path(command).resolve().parent
+    for folder in (scripts, scripts.parent):
+        for name in ("python.exe", "python3", "python"):
+            if (folder / name).is_file():
+                return str(folder / name)
+    return None
+
+
 def run_oemer(img_path: Path, page_out: Path) -> List[Path]:
     """
     Reads one image with oemer twice: with and without its own page flattening.
@@ -488,8 +498,12 @@ def run_oemer(img_path: Path, page_out: Path) -> List[Path]:
     """
     command = ensure_oemer_installed()
     if importlib.util.find_spec("oemer") is not None:
+        python: Optional[str] = sys.executable
+    else:
+        python = _python_beside(command[0])
+    if python:
         # The launcher applies the model-loading and recognition fixes.
-        command = [sys.executable, str(Path(__file__).with_name("_oemer_runner.py"))]
+        command = [python, str(Path(__file__).with_name("_oemer_runner.py"))]
 
     readings: List[Path] = []
     for name, flags in (("flattened", []), ("as_is", ["--without-deskew"])):
