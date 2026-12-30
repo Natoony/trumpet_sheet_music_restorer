@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/trumpet_restorer"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
+
+    # Where jobs run: "celery" (needs Redis) or "inline" (inside the API, for development)
+    JOB_RUNNER: Literal["celery", "inline"] = "celery"
 
     # Redis / Celery
     REDIS_URL: str = "redis://localhost:6379/0"

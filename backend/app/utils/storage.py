@@ -1,16 +1,16 @@
 """Storage abstraction for local filesystem and S3-compatible backends."""
 
-import os
-import shutil
 import uuid
 from abc import ABC, abstractmethod
-from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import AsyncGenerator, BinaryIO, Optional
+from typing import Optional
+from urllib.parse import quote
 
 import boto3
 import filetype
 from botocore.config import Config as BotoConfig
+from jose import JWTError, jwt
 
 from app.config import settings
 
@@ -19,7 +19,7 @@ class StorageBackend(ABC):
     """Abstract storage backend."""
 
     @abstractmethod
-    async def put(self, key: str, data: BinaryIO, content_type: str) -> str:
+    async def put(self, key: str, data: bytes, content_type: str) -> str:
         """Store data and return the key."""
         pass
 
@@ -61,11 +61,10 @@ class LocalStorage(StorageBackend):
         safe_key = key.lstrip("/").replace("..", "")
         return self.base_path / safe_key
 
-    async def put(self, key: str, data: BinaryIO, content_type: str) -> str:
+    async def put(self, key: str, data: bytes, content_type: str) -> str:
         path = self._full_path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as f:
-            shutil.copyfileobj(data, f)
+        path.write_bytes(data)
         return key
 
     async def get(self, key: str) -> Optional[bytes]:
@@ -97,9 +96,9 @@ class LocalStorage(StorageBackend):
         return self._full_path(key).exists()
 
     async def get_presigned_url(self, key: str, expires_in: int = 3600) -> Optional[str]:
-        # Local storage doesn't support presigned URLs
-        # Return a local server endpoint instead
-        return f"/api/v1/files/{key}"
+        expires = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+        token = jwt.encode({"file": key, "exp": expires}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+        return f"{settings.API_PREFIX}/files/{quote(key)}?token={token}"
 
     async def get_public_url(self, key: str) -> Optional[str]:
         return None
@@ -129,13 +128,8 @@ class S3Storage(StorageBackend):
             config=BotoConfig(s3={"addressing_style": "virtual"}),
         )
 
-    async def put(self, key: str, data: BinaryIO, content_type: str) -> str:
-        self.client.upload_fileobj(
-            data,
-            self.bucket,
-            key,
-            ExtraArgs={"ContentType": content_type},
-        )
+    async def put(self, key: str, data: bytes, content_type: str) -> str:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
         return key
 
     async def get(self, key: str) -> Optional[bytes]:
@@ -173,6 +167,22 @@ class S3Storage(StorageBackend):
         if self.public_url:
             return f"{self.public_url}/{key}"
         return None
+
+
+def is_valid_file_token(key: str, token: str) -> bool:
+    """True when the token was signed for this exact file and has not expired."""
+    try:
+        claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    except JWTError:
+        return False
+    return claims.get("file") == key
+
+
+def content_type_for(key: str) -> str:
+    """The type to serve a stored file with."""
+    if key.endswith(".musicxml"):
+        return "application/vnd.recordare.musicxml+xml"
+    return EXTENSION_TYPES.get(Path(key).suffix, "application/octet-stream")
 
 
 def get_storage_backend() -> StorageBackend:
@@ -239,6 +249,22 @@ ALLOWED_MIME_TYPES = {
     "application/zip",
 }
 
+EXTENSION_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".bmp": "image/bmp",
+    ".pdf": "application/pdf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".zip": "application/zip",
+}
+
 # Magic byte signatures for common file types (fallback if python-magic fails)
 MAGIC_SIGNATURES = {
     b"\x89PNG\r\n\x1a\n": "image/png",
@@ -266,23 +292,8 @@ def validate_file_type(file_data: bytes, filename: str, content_type: str) -> st
     """
     # Check file extension
     ext = Path(filename).suffix.lower()
-    ext_to_mime = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".tif": "image/tiff",
-        ".tiff": "image/tiff",
-        ".bmp": "image/bmp",
-        ".pdf": "application/pdf",
-        ".mp3": "audio/mpeg",
-        ".wav": "audio/wav",
-        ".flac": "audio/flac",
-        ".ogg": "audio/ogg",
-        ".m4a": "audio/mp4",
-        ".zip": "application/zip",
-    }
     
-    expected_mime = ext_to_mime.get(ext)
+    expected_mime = EXTENSION_TYPES.get(ext)
     if not expected_mime:
         raise ValueError(f"Unsupported file extension: {ext}")
     

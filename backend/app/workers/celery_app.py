@@ -36,8 +36,6 @@ celery_app.conf.update(
         "app.workers.image_tasks.*": {"queue": "image_processing"},
         "app.workers.audio_tasks.*": {"queue": "audio_processing"},
         "app.workers.engrave_tasks.*": {"queue": "engraving"},
-        "app.workers.image_tasks.process_image_job": {"queue": "processing"},
-        "app.workers.audio_tasks.process_audio_job": {"queue": "processing"},
     },
     beat_schedule={},
 )

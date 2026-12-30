@@ -1,8 +1,10 @@
 """Jobs API routes: create, list, status, WebSocket progress."""
 
+import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import List
+from pathlib import PurePosixPath
 
 from fastapi import (
     APIRouter,
@@ -10,40 +12,59 @@ from fastapi import (
     File,
     Form,
     HTTPException,
-    Query,
     Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
+from pydantic import ValidationError
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db, get_upload_rate_limit
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    get_upload_rate_limit,
+    upload_limit_key,
+    user_from_access_token,
+)
 from app.config import settings
 from app.limiter import limiter
 from app.models.job import Job, JobStatus, JobType
 from app.models.user import User
 from app.schemas.job import (
-    JobCreate,
+    AudioProcessingOptions,
+    ImageProcessingOptions,
     JobResponse,
     JobDetail,
     JobProgressUpdate,
-    JobCancelRequest,
     JobListParams,
     JobListResponse,
 )
 from app.utils.logging import get_logger
 from app.utils.storage import get_file_url, save_upload_file
-from app.workers.celery_app import celery_app
+from app.workers.runner import dispatch, revoke
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 logger = get_logger(__name__)
 
+# Hybrid jobs have no pipeline yet, so they are refused.
+OPTIONS_BY_TYPE = {
+    JobType.IMAGE: ImageProcessingOptions,
+    JobType.AUDIO: AudioProcessingOptions,
+}
+CONTENT_TYPES = {
+    JobType.IMAGE: {"image/png", "image/jpeg", "image/tiff", "image/bmp", "application/pdf"},
+    JobType.AUDIO: {
+        "audio/mpeg", "audio/wav", "audio/x-wav", "audio/flac", "audio/ogg", "audio/mp4", "audio/x-m4a",
+    },
+}
+FINISHED = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+
 
 @router.post("", response_model=JobDetail, status_code=status.HTTP_201_CREATED)
-@limiter.limit(get_upload_rate_limit)
+@limiter.limit(get_upload_rate_limit, key_func=upload_limit_key)
 async def create_job(
     request: Request,
     job_type: JobType = Form(...),
@@ -53,76 +74,71 @@ async def create_job(
     db: AsyncSession = Depends(get_db),
 ) -> JobDetail:
     """Create a new processing job with file upload."""
-    import json
+    if job_type not in OPTIONS_BY_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{job_type.value.capitalize()} jobs are not supported yet",
+        )
 
-    # Parse and validate options
     try:
-        options_dict = json.loads(options)
-    except json.JSONDecodeError:
+        parsed_options = OPTIONS_BY_TYPE[job_type](**json.loads(options))
+    except (json.JSONDecodeError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid JSON in options",
         )
+    except ValidationError as e:
+        problems = "; ".join(f"{'.'.join(map(str, p['loc']))}: {p['msg']}" for p in e.errors())
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid options. {problems}")
 
     # Validate file
-    if not file.filename:
+    # Keep only the last part, so a crafted name cannot point at another folder.
+    filename = PurePosixPath((file.filename or "").replace("\\", "/")).name
+    if not filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No filename provided",
         )
 
     # Check file size
-    file_data = await file.read()
-    if len(file_data) > settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+    if (file.size or 0) > settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"File too large (max {settings.MAX_UPLOAD_SIZE_MB}MB)",
         )
+    file_data = await file.read()
 
-    # Validate content type
-    allowed_types = {
-        JobType.IMAGE: ["image/png", "image/jpeg", "image/tiff", "image/bmp", "application/pdf"],
-        JobType.AUDIO: ["audio/mpeg", "audio/wav", "audio/flac", "audio/ogg", "audio/mp4"],
-        JobType.HYBRID: ["application/zip"],  # Zip containing image + audio
-    }
-    if file.content_type not in allowed_types.get(job_type, []):
+    if file.content_type not in CONTENT_TYPES[job_type]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported file type for {job_type.value}: {file.content_type}",
         )
 
     # Save file to storage
-    storage_key = await save_upload_file(
-        file_data,
-        file.filename,
-        file.content_type or "application/octet-stream",
-        prefix="uploads",
-    )
+    try:
+        storage_key = await save_upload_file(file_data, filename, file.content_type)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
 
     # Create job record
     job = Job(
-        user_id=user.id if user else None,
+        user_id=user.id,
         job_type=job_type,
         status=JobStatus.PENDING,
-        original_filename=file.filename,
+        original_filename=filename,
         original_file_size=len(file_data),
-        original_content_type=file.content_type or "application/octet-stream",
+        original_content_type=file.content_type,
         input_storage_key=storage_key,
-        options=options_dict,
+        options=parsed_options.model_dump(),
         expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.FILE_TTL_HOURS),
     )
     db.add(job)
     await db.commit()
     await db.refresh(job)
 
-    # Queue the job
-    celery_app.send_task(
-        "process_job",
-        args=[str(job.id)],
-        queue="processing",
-    )
+    dispatch(job)
 
-    logger.info("Job created", job_id=str(job.id), job_type=job_type.value, user_id=user.id if user else None)
+    logger.info("Job created", job_id=str(job.id), job_type=job_type.value, user_id=user.id)
 
     return await _job_to_detail(job, db)
 
@@ -190,41 +206,37 @@ async def job_websocket(
     job_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """WebSocket endpoint for real-time job progress."""
+    """
+    Sends a job's progress until it finishes.
+
+    Browsers cannot set headers on a WebSocket, so the first message must be
+    {"token": "<access token>"} from the user who owns the job.
+    """
     await websocket.accept()
+    try:
+        message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        user = await user_from_access_token(message["token"], db)
+        job = await db.get(Job, job_id)
+    except WebSocketDisconnect:
+        return
+    except (HTTPException, KeyError, TypeError, ValueError, asyncio.TimeoutError):
+        await websocket.close(status.WS_1008_POLICY_VIOLATION)
+        return
+
+    if not job or job.user_id != user.id:
+        await websocket.close(status.WS_1008_POLICY_VIOLATION)
+        return
 
     try:
-        # Send initial state
-        job = await db.get(Job, job_id)
-        if not job:
-            await websocket.send_json({"error": "Job not found"})
-            await websocket.close()
-            return
-
-        await websocket.send_json(_job_to_progress_update(job))
-
-        # Subscribe to Celery events or poll
-        # For simplicity, we'll poll the database
-        import asyncio
-
         while True:
+            await websocket.send_json(_job_to_progress_update(job).model_dump(mode="json"))
+            if job.status in FINISHED:
+                await websocket.close()
+                return
             await asyncio.sleep(1)
             await db.refresh(job)
-
-            await websocket.send_json(_job_to_progress_update(job))
-
-            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
-                break
-
     except WebSocketDisconnect:
         logger.info("WebSocket disconnected", job_id=str(job_id))
-    except Exception as e:
-        logger.error("WebSocket error", job_id=str(job_id), error=str(e))
-        try:
-            await websocket.send_json({"error": str(e)})
-        except Exception:
-            pass
-        await websocket.close()
 
 
 @router.post("/{job_id}/cancel")
@@ -253,12 +265,10 @@ async def cancel_job(
             detail=f"Cannot cancel job in status: {job.status.value}",
         )
 
-    # Revoke Celery task
-    celery_app.control.revoke(str(job.id), terminate=True)
-
     job.status = JobStatus.CANCELLED
     job.completed_at = datetime.now(timezone.utc)
     await db.commit()
+    revoke(job)
 
     logger.info("Job cancelled", job_id=str(job_id))
     return {"message": "Job cancelled"}

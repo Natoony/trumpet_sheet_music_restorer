@@ -1,0 +1,156 @@
+"""Starts jobs, and runs them the same way under Celery or in this process."""
+
+import asyncio
+import importlib
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Awaitable, Callable
+from uuid import UUID
+
+from app.config import settings
+from app.database import worker_session
+from app.models.job import Job, JobStatus, JobType
+from app.utils.logging import get_logger
+from app.utils.storage import get_storage
+
+logger = get_logger(__name__)
+
+TASK_NAMES = {
+    JobType.IMAGE: "app.workers.image_tasks.process_image_job",
+    JobType.AUDIO: "app.workers.audio_tasks.process_audio_job",
+}
+PIPELINES = {
+    JobType.IMAGE: ("app.pipelines.image_pipeline", "run_image_pipeline"),
+    JobType.AUDIO: ("app.pipelines.audio_pipeline", "run_audio_pipeline"),
+}
+
+# One at a time: note recognition already uses every CPU core.
+# shortcut: queued jobs are lost if the server restarts, use Celery when that matters.
+_inline = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job")
+
+
+class JobCancelled(Exception):
+    """The user cancelled the job while it was running."""
+
+
+def dispatch(job: Job) -> None:
+    """Queues a job. The Celery task id is the job id, so cancelling can find it."""
+    job_id = str(job.id)
+    if settings.JOB_RUNNER == "inline":
+        _inline.submit(run_job, job_id)
+        return
+
+    from app.workers.celery_app import celery_app
+
+    celery_app.send_task(TASK_NAMES[job.job_type], args=[job_id], task_id=job_id)
+
+
+def revoke(job: Job) -> None:
+    """Stops a job's Celery task. In-process jobs stop at their next progress update."""
+    if settings.JOB_RUNNER == "celery":
+        from app.workers.celery_app import celery_app
+
+        celery_app.control.revoke(str(job.id), terminate=True)
+
+
+def wait_until_idle() -> None:
+    """Blocks until every in-process job queued so far has finished."""
+    _inline.submit(lambda: None).result()
+
+
+def load_pipeline(job_type: JobType) -> Callable[..., Awaitable[dict]]:
+    # Imported on use, so the API does not load OpenCV and librosa to serve a request.
+    module, name = PIPELINES[job_type]
+    return getattr(importlib.import_module(module), name)
+
+
+def run_job(job_id: str) -> dict:
+    return asyncio.run(_run_job(job_id))
+
+
+async def _run_job(job_id: str) -> dict:
+    started = time.monotonic()
+
+    async with worker_session() as db:
+        job = await db.get(Job, UUID(job_id))
+        if not job or job.status not in (JobStatus.PENDING, JobStatus.QUEUED):
+            logger.warning("Job skipped", job_id=job_id)
+            return {"status": "skipped", "job_id": job_id}
+
+        async def report(step: str, progress: int, log: str = "") -> None:
+            await db.refresh(job, ["status"])
+            if job.status == JobStatus.CANCELLED:
+                raise JobCancelled
+            job.current_step = step
+            job.progress = progress
+            # JSON columns are saved only when reassigned, not when changed in place.
+            if step not in job.steps_completed:
+                job.steps_completed = [*job.steps_completed, step]
+            if log:
+                job.logs = [*job.logs, log]
+            await db.commit()
+
+        try:
+            job.status = JobStatus.PROCESSING
+            job.started_at = datetime.now(timezone.utc)
+            job.progress = 5
+            job.current_step = "Starting"
+            job.steps_completed = ["queued"]
+            await db.commit()
+
+            storage = get_storage()
+            data = await storage.get(job.input_storage_key)
+            if data is None:
+                raise FileNotFoundError("The uploaded file is no longer available")
+
+            name = Path(job.original_filename)
+            options = {**job.options}
+            options["title"] = options.get("title") or name.stem.replace("_", " ")
+
+            with TemporaryDirectory(prefix="trumpet_job_") as tmp:
+                source = Path(tmp) / f"input{name.suffix.lower()}"
+                source.write_bytes(data)
+                pipeline = load_pipeline(job.job_type)
+                result = await pipeline(
+                    input_path=source,
+                    work_dir=Path(tmp) / "work",
+                    options=options,
+                    progress_callback=report,
+                )
+
+            pdf_key, xml_key = f"outputs/{job_id}/score.pdf", f"outputs/{job_id}/score.musicxml"
+            await storage.put(pdf_key, result["pdf_bytes"], "application/pdf")
+            await storage.put(xml_key, result["xml_bytes"], "application/vnd.recordare.musicxml+xml")
+
+            await db.refresh(job, ["status"])
+            if job.status == JobStatus.CANCELLED:
+                raise JobCancelled
+
+            job.output_pdf_storage_key = pdf_key
+            job.output_xml_storage_key = xml_key
+            job.output_pdf_size = len(result["pdf_bytes"])
+            job.output_xml_size = len(result["xml_bytes"])
+            job.page_count = result["page_count"]
+            if job.job_type == JobType.IMAGE:
+                job.omr_engine_used = result["engine"]
+            else:
+                job.audio_engine_used = result["engine"]
+            job.steps_completed = [*job.steps_completed, "completed"]
+            job.status = JobStatus.COMPLETED
+            job.progress = 100
+            job.current_step = "Completed"
+        except JobCancelled:
+            logger.info("Job stopped after cancellation", job_id=job_id)
+            return {"status": "cancelled", "job_id": job_id}
+        except Exception as exc:
+            logger.exception("Job failed", job_id=job_id)
+            job.status = JobStatus.FAILED
+            job.error_message = str(exc)
+
+        job.completed_at = datetime.now(timezone.utc)
+        job.duration_seconds = time.monotonic() - started
+        await db.commit()
+        return {"status": job.status.value, "job_id": job_id}

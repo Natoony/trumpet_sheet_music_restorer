@@ -88,7 +88,7 @@ async def list_library(
         query = query.where(
             or_(
                 Job.original_filename.ilike(f"%{search}%"),
-                Job.options["title"].astext.ilike(f"%{search}%"),
+                Job.options["title"].as_string().ilike(f"%{search}%"),
             )
         )
 
@@ -127,71 +127,7 @@ async def list_library(
     return LibraryListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
-@router.get("/{job_id}", response_model=LibraryItem)
-async def get_library_item(
-    job_id: UUID,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> LibraryItem:
-    """Get a single library item."""
-    job = await db.get(Job, job_id)
-    if not job or job.user_id != user.id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Item not found",
-        )
-
-    pdf_url = None
-    xml_url = None
-    if job.output_pdf_storage_key:
-        pdf_url = await get_file_url(job.output_pdf_storage_key)
-    if job.output_xml_storage_key:
-        xml_url = await get_file_url(job.output_xml_storage_key)
-
-    title = job.options.get("title") or job.original_filename.rsplit(".", 1)[0].replace("_", " ").title()
-    composer = job.options.get("composer")
-
-    return LibraryItem(
-        job_id=job.id,
-        title=title,
-        composer=composer,
-        created_at=job.completed_at or job.created_at,
-        pdf_url=pdf_url,
-        xml_url=xml_url,
-        page_count=job.page_count,
-        duration_seconds=job.duration_seconds,
-        tags=[],
-    )
-
-
-@router.delete("/{job_id}")
-async def delete_library_item(
-    job_id: UUID,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Delete a library item (and its files)."""
-    job = await db.get(Job, job_id)
-    if not job or job.user_id != user.id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Item not found",
-        )
-
-    # Delete files from storage
-    from app.utils.storage import get_storage
-    storage = get_storage()
-    for key in [job.input_storage_key, job.output_pdf_storage_key, job.output_xml_storage_key]:
-        if key:
-            await storage.delete(key)
-
-    await db.delete(job)
-    await db.commit()
-
-    logger.info("Library item deleted", job_id=str(job_id), user_id=user.id)
-    return {"message": "Item deleted"}
-
-
+# Declared before /{job_id}, which would otherwise match "folders".
 # Folder endpoints (simplified - would need DB table in production)
 @router.post("/folders", response_model=FolderResponse, status_code=status.HTTP_201_CREATED)
 async def create_folder(
@@ -280,6 +216,71 @@ async def delete_folder(
 
     del _folders[folder_id]
     return {"message": "Folder deleted"}
+
+
+@router.get("/{job_id}", response_model=LibraryItem)
+async def get_library_item(
+    job_id: UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> LibraryItem:
+    """Get a single library item."""
+    job = await db.get(Job, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found",
+        )
+
+    pdf_url = None
+    xml_url = None
+    if job.output_pdf_storage_key:
+        pdf_url = await get_file_url(job.output_pdf_storage_key)
+    if job.output_xml_storage_key:
+        xml_url = await get_file_url(job.output_xml_storage_key)
+
+    title = job.options.get("title") or job.original_filename.rsplit(".", 1)[0].replace("_", " ").title()
+    composer = job.options.get("composer")
+
+    return LibraryItem(
+        job_id=job.id,
+        title=title,
+        composer=composer,
+        created_at=job.completed_at or job.created_at,
+        pdf_url=pdf_url,
+        xml_url=xml_url,
+        page_count=job.page_count,
+        duration_seconds=job.duration_seconds,
+        tags=[],
+    )
+
+
+@router.delete("/{job_id}")
+async def delete_library_item(
+    job_id: UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Delete a library item (and its files)."""
+    job = await db.get(Job, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found",
+        )
+
+    # Delete files from storage
+    from app.utils.storage import get_storage
+    storage = get_storage()
+    for key in [job.input_storage_key, job.output_pdf_storage_key, job.output_xml_storage_key]:
+        if key:
+            await storage.delete(key)
+
+    await db.delete(job)
+    await db.commit()
+
+    logger.info("Library item deleted", job_id=str(job_id), user_id=user.id)
+    return {"message": "Item deleted"}
 
 
 @router.post("/{job_id}/tags")

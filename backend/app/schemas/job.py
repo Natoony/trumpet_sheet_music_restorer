@@ -15,6 +15,7 @@ class ImageProcessingOptions(BaseModel):
     do_deskew: bool = True
     do_torn: bool = True
     do_blurry: bool = True
+    thorough: bool = True
     dpi: int = Field(default=400, ge=200, le=600)
     min_width: int = Field(default=2400, ge=1200, le=4800)
     engine_choice: str = Field(default="auto", pattern="^(auto|oemer|audiveris)$")
@@ -54,7 +55,7 @@ class ImageProcessingOptions(BaseModel):
 class AudioProcessingOptions(BaseModel):
     """Options for audio processing."""
 
-    engine: str = Field(default="crepe", pattern="^(crepe|basic-pitch|auto)$")
+    engine: str = Field(default="auto", pattern="^(crepe|basic-pitch|pyin|auto)$")
     crepe_capacity: str = Field(default="tiny", pattern="^(tiny|small|medium|large)$")
     onset_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
     min_note_duration_ms: int = Field(default=50, ge=10, le=500)
