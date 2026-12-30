@@ -142,7 +142,7 @@ test('transcribe a recording, correct it and save every format', async ({ page }
   await page.locator('.score [data-i="0"]').click()
   await expect(page.getByText('C4, no valves')).toBeVisible()
   await page.getByRole('button', { name: 'Half a step higher' }).click()
-  await expect(page.getByText(/valves 1 and 2 and 3/)).toBeVisible()
+  await expect(page.getByText('C♯4, valves 1-2-3')).toBeVisible()
   await page.getByRole('button', { name: 'Undo' }).click()
   await expect(page.getByText('C4, no valves')).toBeVisible()
 

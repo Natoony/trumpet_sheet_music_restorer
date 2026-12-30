@@ -341,6 +341,9 @@ const EDITS: [Edit, string, string][] = [
   ['delete', 'Delete', 'Delete this note'],
 ]
 
+const describeValves = (valves: string) =>
+  valves === '' ? 'no valves' : valves.length === 1 ? `valve ${valves}` : `valves ${valves.split('').join('-')}`
+
 function NoteBar({ note, fifths, canUndo, onEdit, onUndo }: {
   note?: ScoreEvent
   fifths: number
@@ -359,10 +362,10 @@ function NoteBar({ note, fifths, canUndo, onEdit, onUndo }: {
   const { step, alter, octave } = Music.spell(note.midi, fifths)
   const name = `${'CDEFGAB'[step]}${{ [-1]: '♭', 0: '', 1: '♯' }[alter]}${octave}`
   const valves = VALVES[note.midi - 54]
-  const fingering = valves === undefined ? 'outside the usual range' : valves ? `valves ${valves.split('').join(' and ')}` : 'no valves'
+  const fingering = valves === undefined ? 'outside the usual range' : describeValves(valves)
   return (
     <div className="mt-4">
-      <p aria-live="polite"><span className="font-serif text-lg font-semibold">{name}</span>, {fingering}</p>
+      <p aria-live="polite"><span className="text-lg font-semibold">{name}</span>, {fingering}</p>
       <div className="mt-2 grid grid-cols-2 gap-2 min-[420px]:flex min-[420px]:flex-wrap">
         {EDITS.map(([edit, label, title]) => (
           <button

@@ -29,7 +29,7 @@ export function Home() {
           </div>
         </div>
         <figure className="sheet px-5 pb-5 pt-6 sm:px-7">
-          <ScoreView events={SAMPLE} settings={SETTINGS} />
+          <ScoreView events={SAMPLE} settings={SETTINGS} narrowest={540} />
           <figcaption className="mt-2 text-[0.9375rem] text-ink-soft">“Ode to Joy”, drawn by Transcribe</figcaption>
         </figure>
       </section>

@@ -17,12 +17,12 @@ const KEYS = [
 ] as const
 const TIMES = ['4/4', '3/4', '2/4', '2/2', '6/8', '3/8', '12/8', '5/4', '7/8']
 const MOVES = [
-  [0, 'Nothing, it is a B♭ part'],
-  [2, 'C music: up a tone'],
-  [-7, 'E♭ alto part: down a fifth'],
-  [-5, 'F horn part: down a fourth'],
-  [12, 'Up an octave'],
-  [-12, 'Down an octave'],
+  [0, 'B♭ trumpet, kept as written'],
+  [2, 'C instrument, moved up a tone'],
+  [-7, 'E♭ alto saxophone, moved down a fifth'],
+  [-5, 'F horn, moved down a fourth'],
+  [12, 'B♭ trumpet, up an octave'],
+  [-12, 'B♭ trumpet, down an octave'],
 ] as const
 
 export function Scan() {
@@ -160,7 +160,7 @@ export function Scan() {
             </div>
             {upload.kind === 'image' ? (
               <>
-                <Choice label="What to change" name="transpose" options={MOVES} defaultValue={0} hint="Moves the music so a B♭ trumpet sounds right." />
+                <Choice label="Written for" name="transpose" options={MOVES} defaultValue={0} hint="Parts for other instruments are moved so that they sound the same on a B♭ trumpet." />
                 <details className="border-y border-line py-1">
                   <summary className="flex min-h-[44px] cursor-pointer items-center font-semibold">If the page is hard to read</summary>
                   <div className="space-y-5 pb-5 pt-2">

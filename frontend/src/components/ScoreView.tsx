@@ -10,10 +10,12 @@ interface Props {
   settings: Omit<ScoreSettings, 'title'>
   selected?: number
   onSelect?: (index: number) => void
+  /** Draws at least this wide and shrinks to fit, to get more bars on a line. */
+  narrowest?: number
 }
 
 /** Draws a score to fit the space it is given. */
-export function ScoreView({ events, settings, selected = -1, onSelect }: Props) {
+export function ScoreView({ events, settings, selected = -1, onSelect, narrowest = NARROWEST }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
 
@@ -24,8 +26,8 @@ export function ScoreView({ events, settings, selected = -1, onSelect }: Props) 
   }, [])
 
   const html = useMemo(
-    () => (width ? render(events, { ...settings, selected, width: Math.min(Math.max(width, NARROWEST), WIDEST) }) : ''),
-    [events, settings, selected, width],
+    () => (width ? render(events, { ...settings, selected, width: Math.min(Math.max(width, narrowest), WIDEST) }) : ''),
+    [events, settings, selected, width, narrowest],
   )
 
   return (

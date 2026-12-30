@@ -13,7 +13,7 @@ export function render(events, opts) {
 }
 
 export const svg = (width, height, markup, label) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" fill="currentColor" font-family="Georgia, serif" role="img" aria-label="${label}">${markup}</svg>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" fill="currentColor" font-family="'Times New Roman', Times, serif" role="img" aria-label="${label}">${markup}</svg>`;
 
 /* Places everything and returns one piece of markup per line of music, so a page break can fall between them. */
 export function layoutScore(events, opts) {
@@ -103,9 +103,9 @@ export function layoutScore(events, opts) {
       const y = start + 2.2 * SP;
       glyph('black', PAD + 2, y, 0.8);
       line(PAD + 2 + gw('black') * 0.8 - 0.5, y, PAD + 2 + gw('black') * 0.8 - 0.5, y - 2.4 * SP, 1);
-      out.push(`<text x="${PAD + 18}" y="${y + 4}" font-size="14">= ${bpm}${swing ? '  Swing' : ''}</text>`);
+      out.push(`<text x="${PAD + 18}" y="${y + 4}" font-size="15">= ${bpm}${swing ? '  Swing' : ''}</text>`);
     } else {
-      out.push(`<text x="${PAD}" y="${staffTop - 1.6 * SP}" font-size="11">${system[0].number}</text>`);
+      out.push(`<text x="${PAD}" y="${staffTop - 1.6 * SP}" font-size="12">${system[0].number}</text>`);
     }
 
     glyph('gClef', PAD + 0.4 * SP, Y(2));
