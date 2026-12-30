@@ -547,7 +547,7 @@ def run_omr_on_page(
 
 
 def read_page_with_omr(
-    img_path: Path,
+    raw_img_path: Path,
     clean_page: Path,
     work_dir: Path,
     page_idx: int,
