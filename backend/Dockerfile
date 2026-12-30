@@ -1,36 +1,27 @@
-# Backend Dockerfile
-FROM python:3.12-slim
+# Build from the repository root: docker build -f backend/Dockerfile .
+FROM python:3.12-slim-bookworm
 
-# Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    libsndfile1 \
+    libgl1 \
     libglib2.0-0 \
-    libsm6 \
-    libxext6 \
-    libxrender-dev \
-    libgl1-mesa-glx \
+    libsndfile1 \
     musescore3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Set working directory
-WORKDIR /app
+# MuseScore engraves without a screen.
+ENV QT_QPA_PLATFORM=offscreen
 
-# Copy requirements first for better caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+WORKDIR /srv/backend
 
-# Install oemer
-RUN pip install --no-cache-dir oemer
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt oemer
 
-# Copy application code
-COPY . .
+# The scan code lives one level above the API.
+COPY restore_trumpet_score.py score_builder.py _oemer_runner.py oemer_patches.py onnx_fix.py /srv/
+COPY backend/ .
 
-# Create storage directory
-RUN mkdir -p /app/storage
-
-# Expose port
 EXPOSE 8000
 
-# Run the application
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Only nginx can reach this port, so its client address headers can be trusted.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

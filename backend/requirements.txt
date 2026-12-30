@@ -5,12 +5,14 @@ pydantic==2.9.2
 pydantic-settings==2.5.2
 python-multipart==0.0.12
 python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
+passlib[argon2]==1.7.4
+email-validator==2.2.0
 python-dotenv==1.0.1
 
 # Database
 sqlalchemy==2.0.34
 alembic==1.13.2
+aiosqlite==0.20.0
 asyncpg==0.29.0
 psycopg2-binary==2.9.9
 
@@ -26,11 +28,7 @@ minio==7.2.10
 # Audio Processing
 librosa==0.10.2
 soundfile==0.12.1
-# crepe==0.0.11  # Optional: requires Python 3.11-3.14 (onnxruntime compatibility)
-# onnxruntime==1.18.1  # Optional: requires Python 3.11-3.14
-basic-pitch==0.2.0
-# tensorflow==2.16.1  # Optional: requires Python 3.11-3.14
-# tf-keras==2.16.0  # Optional: requires Python 3.11-3.14
+# Pitch detection uses librosa's pYIN. Install crepe or basic-pitch to use those instead.
 
 # Music Notation
 music21==9.3.0
