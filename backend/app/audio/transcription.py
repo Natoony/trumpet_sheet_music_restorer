@@ -20,6 +20,10 @@ CREPE_HOP_LENGTH = 160  # 10ms frames
 CREPE_FMIN = 32.70  # C1
 CREPE_FMAX = 2093.00  # C7
 
+# Wide enough for a trumpet or a hummed tune
+PYIN_FMIN = 80.0
+PYIN_FMAX = 1400.0
+
 
 def _check_crepe_available() -> bool:
     """Check if CREPE and its dependencies are available."""
@@ -127,7 +131,7 @@ class BasicPitchPredictor:
 def detect_onsets_librosa(audio: np.ndarray, sample_rate: int, threshold: float = 0.3) -> List[OnsetInfo]:
     """Detect note onsets using librosa's spectral flux."""
     # Compute onset strength
-    onset_env = librosa.onset.onset_strength(y=audio, sr=sample_rate)
+    onset_env = librosa.onset.onset_strength(y=audio, sr=sample_rate, hop_length=CREPE_HOP_LENGTH)
 
     # Detect onsets
     onset_frames = librosa.onset.onset_detect(
@@ -147,8 +151,8 @@ def detect_onsets_librosa(audio: np.ndarray, sample_rate: int, threshold: float 
 
     # Get onset strengths
     strengths = onset_env[onset_frames]
-    # Normalize
-    if len(strengths) > 0:
+    # Onsets are moved back to the quiet just before each note, so all can be zero.
+    if np.any(strengths > 0):
         strengths = strengths / np.max(strengths)
 
     return [
@@ -179,9 +183,6 @@ def segment_notes_from_pitch(
     Returns:
         List of AudioSegment objects
     """
-    if len(onsets) == 0:
-        return []
-
     # Filter low-confidence frames
     valid = confidence >= confidence_threshold
     if not np.any(valid):
@@ -189,6 +190,11 @@ def segment_notes_from_pitch(
 
     segments = []
     onset_times = [o.time for o in onsets]
+
+    # A note already sounding when the recording starts has no onset of its own.
+    first_sound = float(time[valid][0])
+    if not onset_times or (onset_times[0] - first_sound) * 1000 >= min_duration_ms:
+        onset_times.insert(0, first_sound)
 
     # Add end time
     end_time = time[-1]
@@ -242,7 +248,7 @@ def segment_notes_from_pitch(
 def estimate_tempo(audio: np.ndarray, sample_rate: int) -> float:
     """Estimate tempo in BPM."""
     tempo, _ = librosa.beat.beat_track(y=audio, sr=sample_rate)
-    return float(tempo)
+    return float(np.atleast_1d(tempo)[0])
 
 
 def estimate_time_signature(audio: np.ndarray, sample_rate: int, tempo_bpm: float) -> str:
@@ -291,7 +297,7 @@ async def transcribe_audio_file(
 
     Args:
         audio_path: Path to audio file
-        engine: "crepe" | "basic-pitch" | "auto"
+        engine: "crepe" | "basic-pitch" | "pyin" | "auto"
         crepe_capacity: CREPE model size
         onset_threshold: Onset detection sensitivity
         min_note_duration_ms: Minimum note duration
@@ -361,8 +367,21 @@ async def transcribe_audio_file(
             if engine == "basic-pitch":
                 raise
 
+    # pYIN ships with librosa, so it works when neither model is installed.
+    if engine in ("pyin", "auto") and not segments:
+        logger.info("Running pYIN pitch detection")
+        frequency, _, confidence = librosa.pyin(
+            audio, sr=sr, fmin=PYIN_FMIN, fmax=PYIN_FMAX, hop_length=CREPE_HOP_LENGTH
+        )
+        frequency = np.nan_to_num(frequency)
+        time = librosa.times_like(frequency, sr=sr, hop_length=CREPE_HOP_LENGTH)
+        segments = segment_notes_from_pitch(
+            time, frequency, np.where(frequency > 0, confidence, 0), onsets, min_note_duration_ms
+        )
+        engine_used = "pyin"
+
     if not segments:
-        raise RuntimeError("No notes detected with any engine")
+        raise RuntimeError("No notes were heard. Try a clear recording of one melody.")
 
     # Estimate tempo
     if tempo_hint_bpm:

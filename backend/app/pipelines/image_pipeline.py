@@ -3,7 +3,7 @@
 import logging
 import tempfile
 from pathlib import Path
-from typing import Callable, Awaitable, Optional
+from typing import Awaitable, Callable, List, Optional
 
 from app.config import settings
 from app.utils.logging import get_logger

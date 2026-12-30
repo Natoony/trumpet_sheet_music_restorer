@@ -43,7 +43,7 @@ def rebuild_trumpet_score(
     """
     logger.info("Reconstructing B-flat Trumpet score...")
 
-    score_builder.build_score(
+    sb.build_score(
         xml_paths=xml_paths,
         output_xml_path=output_xml_path,
         title=title,

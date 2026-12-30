@@ -14,6 +14,9 @@ from app.utils.storage import get_storage
 
 logger = get_logger(__name__)
 
+# A recording is at concert pitch. A B-flat trumpet part is written a whole tone higher.
+CONCERT_TO_TRUMPET = 2
+
 
 async def run_audio_pipeline(
     input_path: Path,
@@ -36,7 +39,7 @@ async def run_audio_pipeline(
     work_dir.mkdir(parents=True, exist_ok=True)
 
     # Extract options
-    engine = options.get("engine", "crepe")
+    engine = options.get("engine", "auto")
     crepe_capacity = options.get("crepe_capacity", "tiny")
     onset_threshold = options.get("onset_threshold", 0.3)
     min_note_duration_ms = options.get("min_note_duration_ms", 50)
@@ -79,10 +82,8 @@ async def run_audio_pipeline(
         await transcription_to_musicxml(
             transcription=transcription,
             output_path=str(xml_path),
-            transpose_semitones=transpose_semitones,
             title=title,
             composer=composer,
-            override_key=key_signature_hint,
             override_time=time_signature_hint,
         )
 
@@ -97,7 +98,8 @@ async def run_audio_pipeline(
             output_pdf_path=final_pdf_path,
             title=title or input_path.stem.replace("_", " ").title(),
             composer=composer,
-            transpose_semitones=transpose_semitones,
+            override_key=key_signature_hint,
+            transpose_semitones=CONCERT_TO_TRUMPET + transpose_semitones,
         )
 
         # Read outputs
