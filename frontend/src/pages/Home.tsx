@@ -18,7 +18,7 @@ export function Home() {
     <>
       <section className="grid items-center gap-10 md:grid-cols-[1fr_1.05fr] md:gap-14">
         <div>
-          <h1 className="text-[2.25rem] leading-[1.08] sm:text-[2.75rem]">Worn page in, clean part out, for any instrument</h1>
+          <h1 className="text-[2.25rem] leading-[1.08] tracking-[-0.02em] sm:text-[2.75rem]">Worn page in, clean part out, for any instrument</h1>
           <p className="mt-5 max-w-prose text-lg leading-relaxed text-ink-soft">
             Photograph an old part, or record the tune. You get it back freshly engraved at concert pitch,
             or transposed for the instrument you play, ready to print or to open in your notation program.

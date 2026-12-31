@@ -39,7 +39,7 @@ export function describeStep(job: Pick<JobDetail, 'status' | 'current_step'>) {
 
 export default function Score() {
   const { id = '' } = useParams()
-  const { data: job, error } = useJob(id)
+  const { data: job, error, isFetching, refetch } = useJob(id)
 
   if (error instanceof ApiError && (error.status === 404 || error.status === 403 || error.status === 422)) {
     return (
@@ -49,12 +49,24 @@ export default function Score() {
       </>
     )
   }
-  if (!job) return error ? <Notice>{messageOf(error)}</Notice> : <p className="text-ink-soft">Opening the score…</p>
+  if (!job && error) {
+    return (
+      <>
+        <h1>This score could not be opened</h1>
+        <div className="mt-6"><Notice>{messageOf(error)}</Notice></div>
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <button className="btn btn-secondary" onClick={() => refetch()} disabled={isFetching}>Try again</button>
+          <Link className="btn btn-quiet" to="/">See your scores</Link>
+        </div>
+      </>
+    )
+  }
+  if (!job) return <p className="text-ink-soft">Opening the score…</p>
   if (isRunning(job.status)) return <Working job={job} />
   if (job.status === 'completed') return <Finished job={job} />
   return (
     <div className="max-w-[720px]">
-      <h1>{job.title}</h1>
+      <h1 className="break-words">{job.title}</h1>
       <div className="mt-5">
         {job.status === 'failed' ? (
           <Notice>{job.error_message ?? 'This file could not be read.'}</Notice>
@@ -94,7 +106,7 @@ function Working({ job }: { job: JobDetail }) {
   const step = describeStep(job)
   return (
     <div className="max-w-[720px]">
-      <h1>{job.title}</h1>
+      <h1 className="break-words">{job.title}</h1>
       <div className="mt-8">
         <StaffProgress percent={job.progress} label={`Progress of ${job.title}`} />
       </div>
@@ -135,7 +147,7 @@ function Finished({ job }: { job: JobDetail }) {
 
   return (
     <>
-      <h1>{job.title}</h1>
+      <h1 className="break-words">{job.title}</h1>
       <div className="mt-6 max-w-sm">
         <InstrumentPicker
           label="Show for"

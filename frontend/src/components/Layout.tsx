@@ -19,8 +19,10 @@ export function Layout() {
     window.scrollTo(0, 0)
   }, [pathname])
 
+  // An open score belongs to Scores.
+  const isCurrent = (to: string, isActive: boolean) => isActive || (to === '/' && pathname.startsWith('/scores/'))
   const headerLink = ({ isActive }: { isActive: boolean }) =>
-    `inline-flex min-h-[44px] items-center border-b-2 px-1 font-semibold ${
+    `inline-flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-1 font-semibold ${
       isActive ? 'border-brass text-ink' : 'border-transparent text-ink-soft hover:text-ink'
     }`
 
@@ -30,19 +32,19 @@ export function Layout() {
         Skip to content
       </a>
       <header className="border-b border-line pt-[env(safe-area-inset-top)]">
-        <div className="mx-auto flex min-h-[60px] max-w-[960px] items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to="/" className="inline-flex min-h-[44px] items-center font-serif text-lg font-semibold tracking-tight">
+        <div className="mx-auto flex min-h-[60px] max-w-[960px] items-center justify-between gap-3 px-4 sm:px-6">
+          <Link to="/" className="inline-flex min-h-[44px] items-center font-serif font-semibold leading-tight sm:text-lg">
             Sheet Music Restorer
           </Link>
           {signedOut ? (
-            <nav aria-label="Main" className="flex items-center gap-5">
+            <nav aria-label="Main" className="-mr-1 flex items-center gap-3 sm:gap-6">
               <NavLink to="/transcribe" className={headerLink}>Transcribe</NavLink>
               <NavLink to="/sign-in" className={headerLink}>Sign in</NavLink>
             </nav>
           ) : (
-            <nav aria-label="Main" className="hidden items-center gap-6 sm:flex">
+            <nav aria-label="Main" className="-mr-1 hidden items-center gap-6 sm:flex">
               {TABS.map((tab) => (
-                <NavLink key={tab.to} to={tab.to} className={headerLink}>{tab.label}</NavLink>
+                <NavLink key={tab.to} to={tab.to} className={({ isActive }) => headerLink({ isActive: isCurrent(tab.to, isActive) })}>{tab.label}</NavLink>
               ))}
             </nav>
           )}
@@ -65,7 +67,7 @@ export function Layout() {
                 to={to}
                 className={({ isActive }) =>
                   `flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 text-[0.8125rem] font-semibold ${
-                    isActive ? 'text-brass-deep' : 'text-ink-soft'
+                    isCurrent(to, isActive) ? 'text-brass-deep' : 'text-ink-soft'
                   }`
                 }
               >

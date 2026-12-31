@@ -123,7 +123,7 @@ Controls have gently rounded corners (10px), small ones 6px. Sheets of music hav
 
 ## Components
 
-- **Buttons:** at least 44px tall. Primary is filled brass, secondary is outlined, quiet is text only. Disabled drops to half strength.
+- **Buttons:** at least 44px tall. Primary is filled brass, secondary is outlined, quiet is text only. Disabled drops to half strength. A switched-on button, such as Slur, is pale brass with a brass border.
 - **Fields:** visible label above, sheet ground, a line border that turns brass on focus. Errors sit under the field in words.
 - **Instrument field:** a normal field that searches as you type. Its list sits on sheet ground, grouped by family under soft-ink headings, with 44px rows. The active row is pale brass.
 - **Part rows:** name in Fraunces, one line of facts below, a rule between rows.
