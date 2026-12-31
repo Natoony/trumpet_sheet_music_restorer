@@ -42,7 +42,7 @@ jobs:
           python-version: '3.12'
       - name: Start the test server
         run: |
-          grep -iE '^(fastapi|uvicorn|pydantic|pydantic-settings|python-multipart|python-jose|passlib|email-validator|python-dotenv|sqlalchemy|aiosqlite|boto3|celery|structlog|prometheus-client|sentry-sdk|defusedxml|slowapi|filetype)[[=]' ../backend/requirements.txt > server.txt
+          grep -iE '^(fastapi|uvicorn|pydantic|pydantic-settings|python-multipart|python-jose|passlib|email-validator|python-dotenv|sqlalchemy|aiosqlite|boto3|celery|structlog|prometheus-client|sentry-sdk|defusedxml|slowapi|filetype)(\[|==)' ../backend/requirements.txt > server.txt
           pip install -q greenlet -r server.txt
           nohup python e2e/server.py 8100 > server.log 2>&1 &
           curl -s --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8100/healthz \
