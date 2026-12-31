@@ -22,7 +22,7 @@ export function useJob(id: string) {
       id,
       (update) => {
         setLive(true)
-        // The final state comes from the refetch in onClose, because it includes the file links.
+        // The final state comes from the refetch in onClose, because it includes the finished title and page count.
         if (update.status && isRunning(update.status)) {
           client.setQueryData<JobDetail>(['job', id], (job) => job && { ...job, ...update })
         }

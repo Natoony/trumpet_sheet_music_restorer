@@ -1,4 +1,4 @@
-import { heard, TRANSPOSE } from './score.js'
+import { heard } from './score.js'
 import type { HeardNote, ScoreEvent, ScoreSettings } from './types'
 
 const SAMPLE_RATE = 22050 // what engine.js expects
@@ -86,7 +86,7 @@ export async function record(): Promise<Recorder> {
 
 const VOLUME: Record<string, number> = { p: 0.3, mp: 0.55, mf: 1, f: 1.5, ff: 2 }
 
-/** Plays the written notes at sounding pitch. Returns a function that stops them. */
+/** Plays notes that are at concert pitch. Returns a function that stops them. */
 export function playScore(
   events: ScoreEvent[],
   { bpm, swing }: Pick<ScoreSettings, 'bpm' | 'swing'>,
@@ -112,7 +112,7 @@ export function playScore(
     const softer = ctx.createBiquadFilter()
     const gain = ctx.createGain()
     tone.type = 'sawtooth'
-    tone.frequency.value = 440 * 2 ** ((event.midi - TRANSPOSE - 69) / 12)
+    tone.frequency.value = 440 * 2 ** ((event.midi - 69) / 12)
     softer.frequency.value = 2200
     const attack = Math.min(0.025, (off - on) / 4)
     gain.gain.setValueAtTime(0, begin + on)

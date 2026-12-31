@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { ScoreView } from '../components/ScoreView'
 import type { ScoreEvent } from '../lib/scribe/types'
 
-// "Ode to Joy" as a B flat trumpet reads it in D major: written pitch and length in ticks.
+// "Ode to Joy" in D major: pitch and length in ticks.
 const TUNE = [
   [66, 24], [66, 24], [67, 24], [69, 24], [69, 24], [67, 24], [66, 24], [64, 24],
   [62, 24], [62, 24], [64, 24], [66, 24], [66, 36], [64, 12], [64, 48],
@@ -11,17 +11,17 @@ const SAMPLE = TUNE.reduce<ScoreEvent[]>((events, [midi, len]) => {
   const last = events[events.length - 1]
   return [...events, { midi, len, pos: last ? last.pos + last.len : 0, staccato: false, slur: false, dyn: '' }]
 }, [])
-const SETTINGS = { bpm: 108, fifths: 2, beats: 4, beatType: 4, swing: false, expression: true }
+const SETTINGS = { bpm: 108, fifths: 2, beats: 4, beatType: 4, swing: false, expression: true, clef: 'treble' as const }
 
 export function Home() {
   return (
     <>
       <section className="grid items-center gap-10 md:grid-cols-[1fr_1.05fr] md:gap-14">
         <div>
-          <h1 className="text-[2.25rem] leading-[1.08] sm:text-[2.75rem]">Worn page in, clean trumpet part out</h1>
+          <h1 className="text-[2.25rem] leading-[1.08] sm:text-[2.75rem]">Worn page in, clean part out, for any instrument</h1>
           <p className="mt-5 max-w-prose text-lg leading-relaxed text-ink-soft">
-            Photograph an old part, or record the tune. You get it back freshly engraved for B♭ trumpet, ready to print
-            or to open in your notation program.
+            Photograph an old part, or record the tune. You get it back freshly engraved at concert pitch,
+            or transposed for the instrument you play, ready to print or to open in your notation program.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link className="btn btn-primary" to="/sign-up">Create an account</Link>
@@ -44,7 +44,8 @@ export function Home() {
             takes a few minutes a page, and you can close the app while it works.
           </p>
           <p className="mt-3 max-w-prose text-ink-soft">
-            Works best on printed music with one part on each staff. Handwritten parts are usually misread.
+            Works best on printed music with one part on each staff. Only one line is kept, so chords and piano left hands
+            are left out. Handwritten parts are usually misread.
           </p>
         </div>
         <div>

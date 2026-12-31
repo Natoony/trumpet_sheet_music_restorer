@@ -10,6 +10,7 @@ export default defineConfig({
   fullyParallel: true,
   workers: 3,
   reporter: 'list',
+  expect: { timeout: 15_000 }, // hashing a password takes seconds on a busy computer
   use: { baseURL: `http://localhost:${WEB}`, channel: process.env.BROWSER_CHANNEL },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'], channel: process.env.BROWSER_CHANNEL } },

@@ -32,15 +32,28 @@ const PNG = Buffer.from(
   'base64',
 )
 
+async function chooseInstrument(page: Page, field: string, search: string, name: string) {
+  await page.getByRole('combobox', { name: field }).fill(search)
+  await page.getByRole('option', { name, exact: true }).click()
+  await expect(page.getByRole('combobox', { name: field })).toHaveValue(name)
+}
+
 async function upload(page: Page, title: string) {
   await page.goto('/scan')
   await page.locator('input[type=file]').first().setInputFiles({ name: 'march.png', mimeType: 'image/png', buffer: PNG })
   await page.getByLabel('Title').fill(title)
+  const writtenFor = page.getByRole('combobox', { name: 'Written for' })
+  if (!(await writtenFor.inputValue())) {
+    // Nothing is guessed: the page cannot be sent before the instrument is chosen.
+    await page.getByRole('button', { name: 'Restore this page' }).click()
+    await expect(page).toHaveURL(/scan$/)
+    await chooseInstrument(page, 'Written for', 'Bb trump', 'B♭ trumpet')
+  }
   await page.getByRole('button', { name: 'Restore this page' }).click()
   await expect(page).toHaveURL(/scores\//)
 }
 
-/** A C major scale as a trumpet reads it, as a WAV file. */
+/** A B flat major scale at concert pitch, as a WAV file. */
 function scale(): Buffer {
   const rate = 22050
   const pitches = [58, 60, 62, 63, 65, 67, 69, 70]
@@ -75,10 +88,19 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   await expect(page.getByRole('img', { name: 'Morning March, page 1 of 1' })).toBeVisible({ timeout: 15_000 })
 
   const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save PDF' }).click()])
-  expect(pdf.suggestedFilename()).toBe('Morning March.pdf')
+  expect(pdf.suggestedFilename()).toBe('Morning March - Concert pitch.pdf')
   expect((await readFile(await pdf.path())).subarray(0, 5).toString()).toBe('%PDF-')
+  await chooseInstrument(page, 'Show for', 'alto sax', 'Alto saxophone')
+  await expect(page.getByRole('img', { name: 'Morning March, page 2 of 2' })).toBeVisible()
   const [xml] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save MusicXML' }).click()])
-  expect(xml.suggestedFilename()).toBe('Morning March.musicxml')
+  expect(xml.suggestedFilename()).toBe('Morning March - Alto saxophone.musicxml')
+
+  expect((await readFile(await xml.path())).toString()).toContain('<chromatic>-9</chromatic>')
+  await page.reload()
+  await expect(page.getByRole('combobox', { name: 'Show for' })).toHaveValue('Alto saxophone')
+  await chooseInstrument(page, 'Show for', 'tuba', 'Tuba')
+  await chooseInstrument(page, 'Show for', 'bass flute', 'Bass flute')
+  await expect(page.getByText(/outside the usual written range/)).toHaveCount(0)
 
   await page.goto('/')
   await page.getByRole('searchbox').fill('march')
@@ -140,16 +162,20 @@ test('transcribe a recording, correct it and save every format', async ({ page }
   await expect(page.getByLabel('Tempo')).toHaveValue('120')
 
   await page.locator('.score [data-i="0"]').click()
+  await expect(page.getByText('B♭3', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Key')).toHaveValue('-2')
+  await chooseInstrument(page, 'Show for', 'Bb trump', 'B♭ trumpet')
   await expect(page.getByText('C4, no valves')).toBeVisible()
+  await expect(page.getByLabel('Key').locator('option:checked')).toHaveText('C major')
   await page.getByRole('button', { name: 'Half a step higher' }).click()
   await expect(page.getByText('C♯4, valves 1-2-3')).toBeVisible()
   await page.getByRole('button', { name: 'Undo' }).click()
   await expect(page.getByText('C4, no valves')).toBeVisible()
 
   for (const [button, name, start] of [
-    ['Save PDF', 'my scale.pdf', '%PDF-'],
-    ['Save MusicXML', 'my scale.musicxml', '<?xml'],
-    ['Save MIDI', 'my scale.mid', 'MThd'],
+    ['Save PDF', 'my scale - Bb trumpet.pdf', '%PDF-'],
+    ['Save MusicXML', 'my scale - Bb trumpet.musicxml', '<?xml'],
+    ['Save MIDI', 'my scale - Bb trumpet.mid', 'MThd'],
   ]) {
     const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: button }).click()])
     expect(file.suggestedFilename()).toBe(name)

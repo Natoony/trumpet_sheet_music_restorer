@@ -14,9 +14,9 @@ export default defineConfig(({ mode }) => ({
       injectRegister: null,
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Trumpet Restorer',
-        short_name: 'Trumpet',
-        description: 'Clean B♭ trumpet parts from worn pages and recordings',
+        name: 'Sheet Music Restorer',
+        short_name: 'Sheet Music',
+        description: 'Clean parts for any instrument, from worn pages and recordings',
         theme_color: '#F6F3EC',
         background_color: '#F6F3EC',
         display: 'standalone',
@@ -37,6 +37,7 @@ export default defineConfig(({ mode }) => ({
   build: { target: 'es2022', outDir: mode === 'ios' ? 'dist-ios' : 'dist' },
   worker: { format: 'es' },
   server: {
+    fs: { allow: ['..'] }, // instruments.json is shared with the server
     // API_URL lets the tests use a server on another port.
     proxy: { '/api': { target: process.env.API_URL ?? 'http://localhost:8000', ws: true } },
   },

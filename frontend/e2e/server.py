@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 PORT = int(sys.argv[1])
-work = Path(tempfile.mkdtemp(prefix="trumpet_e2e_"))
+work = Path(tempfile.mkdtemp(prefix="score_e2e_"))
 os.environ.update(
     SECRET_KEY="browser-test-secret-key-of-32-characters",
     DATABASE_URL=f"sqlite+aiosqlite:///{(work / 'e2e.db').as_posix()}",
@@ -26,7 +26,10 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "backend"))
 
 import uvicorn
 
+from app.api.v1 import jobs
 from app.workers import runner
+
+SCORE = (Path(__file__).parents[2] / "backend/tests/data/saved_trumpet_part.musicxml").read_bytes()
 
 
 def staff_pdf(pages: int) -> bytes:
@@ -55,15 +58,16 @@ async def stand_in(input_path, work_dir, options, progress_callback):
     for step, progress, message in [
         ("load", 15, "Loaded 1 page(s)"),
         ("omr_1", 30, "Running OMR on page 1"),
-        ("reconstruct", 75, "Reconstructing B-flat Trumpet score..."),
+        ("reconstruct", 75, "Putting the score together"),
         ("engrave", 90, "Engraving printable PDF with MuseScore..."),
     ]:
         await progress_callback(step, progress, f"[{step}] {message}")
         await asyncio.sleep(5 if options.get("title") == "Slow" else 0.7)
-    return {"pdf_bytes": staff_pdf(1), "xml_bytes": b"<score-partwise/>", "page_count": 1, "engine": "stand-in"}
+    return {"pdf_bytes": staff_pdf(1), "xml_bytes": SCORE, "page_count": 1, "engine": "stand-in"}
 
 
 if not os.environ.get("E2E_REAL_SCAN"):
     runner.load_pipeline = lambda job_type: stand_in
+    jobs.engrave = lambda xml: staff_pdf(2 if b"Alto saxophone" in xml else 1)
 
 uvicorn.run("app.main:app", host="127.0.0.1", port=PORT, log_level="warning")

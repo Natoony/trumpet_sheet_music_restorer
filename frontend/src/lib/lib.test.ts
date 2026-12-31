@@ -78,13 +78,13 @@ describe('sessions', () => {
   })
 
   it('stays signed in when the server cannot be reached', async () => {
-    localStorage.setItem('trumpet-signed-in', '7')
+    localStorage.setItem('signed-in-as', '7')
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('offline')
     })
     const { useSession } = await import('./session')
     await useSession.getState().start()
     expect(useSession.getState().status).toBe('offline')
-    expect(localStorage.getItem('trumpet-signed-in')).toBe('7')
+    expect(localStorage.getItem('signed-in-as')).toBe('7')
   })
 })
