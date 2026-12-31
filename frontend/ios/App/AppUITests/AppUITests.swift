@@ -1,0 +1,104 @@
+import XCTest
+
+/// Drives the app in the simulator, against frontend/e2e/server.py on the same Mac.
+final class AppUITests: XCTestCase {
+    let app = XCUIApplication()
+    var page: XCUIElement { app.webViews.firstMatch }
+
+    override func setUp() {
+        continueAfterFailure = false
+        app.launch()
+    }
+
+    override func tearDown() {
+        photograph("end of \(name)")
+    }
+
+    func testSignUpAndComeBack() {
+        XCTAssert(page.links["Create an account"].waitForExistence(timeout: 120), "the first screen did not appear")
+        photograph("first screen")
+        XCTAssertGreaterThanOrEqual(page.links["Sign in"].frame.minY, 44, "the header is under the status bar")
+        signUp()
+
+        let tab = page.links["Account"]
+        XCTAssertLessThanOrEqual(tab.frame.maxY, app.frame.maxY - 20, "the tabs are under the home bar")
+        photograph("signed in")
+
+        app.terminate()
+        app.launch()
+        find(page.staticTexts["No scores yet"], "the session was lost when the app closed")
+        page.links["Account"].tap()
+        tap(page.buttons["Sign out"])
+        find(page.staticTexts["Sign in"], "signing out did not work")
+    }
+
+    func testScanAPhoto() {
+        signUp()
+        page.links["Scan"].tap()
+        find(page.staticTexts["Scan a page"], "the scan page did not open")
+        photograph("scan")
+        tap(page.staticTexts["Choose a file"])
+        tap(app.buttons["Photo Library"])
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        tap(photo)
+        let add = app.buttons["Add"]
+        if add.waitForExistence(timeout: 5) { add.tap() }
+        find(page.buttons["Restore this page"], "the photo was not taken over")
+        photograph("photo chosen")
+        page.buttons["Restore this page"].tap()
+        find(page.buttons["Save PDF"], "the score was not finished")
+        photograph("finished score")
+        page.buttons["Save PDF"].tap()
+        find(app.otherElements["ActivityListView"], "the share sheet did not open")
+    }
+
+    func testRecord() {
+        tap(page.links["Transcribe a recording"])
+        tap(page.buttons["Record"])
+        // iOS asks for the app, and then WebKit asks for the page.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for alert in [springboard.alerts.firstMatch, app.alerts.firstMatch] where alert.waitForExistence(timeout: 15) {
+            alert.buttons["Allow"].tap()
+        }
+        let stop = page.buttons["Stop and write it out"]
+        find(stop, "recording did not start")
+        sleep(3)
+        photograph("recording")
+        stop.tap()
+        // The Mac has no instrument to listen to, so silence is the right answer.
+        find(page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No notes were heard'")).firstMatch,
+             "the recording was not listened to")
+    }
+
+    private func signUp() {
+        tap(page.links["Create an account"])
+        type("player-\(UUID().uuidString.prefix(8).lowercased())@example.com", into: page.textFields["Email"])
+        type("Valve-Oil-1902", into: page.secureTextFields["Password"])
+        page.secureTextFields["Password"].typeText("\n")
+        find(page.staticTexts["No scores yet"], "signing up did not work")
+    }
+
+    private func type(_ text: String, into field: XCUIElement) {
+        tap(field)
+        field.typeText(text)
+    }
+
+    private func tap(_ element: XCUIElement) {
+        find(element, "missing: \(element)")
+        element.tap()
+    }
+
+    /// Fails with the words on the screen, which say more than the name of what is missing.
+    private func find(_ element: XCUIElement, _ problem: String) {
+        if element.waitForExistence(timeout: 60) { return }
+        let seen = app.staticTexts.allElementsBoundByIndex.prefix(40).map(\.label).joined(separator: " / ")
+        XCTFail("\(problem). On the screen: \(seen)")
+    }
+
+    private func photograph(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
