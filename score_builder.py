@@ -489,7 +489,7 @@ def build_score(
         measures.extend(merged)
     if not any(n["pitch"] for m in measures for n in m["notes"]):
         raise CannotRead(
-            "No notes were found on this page. Try a sharper photo with the page lying flat."
+            "The app found no notes on this page. That can happen even when the photo is clear."
         )
 
     forced_fifths = key_fifths(override_key) if override_key else None

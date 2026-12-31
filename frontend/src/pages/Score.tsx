@@ -76,8 +76,8 @@ export default function Score() {
       </div>
       {job.status === 'failed' && (
         <p className="mt-5 max-w-prose">
-          A flat, evenly lit photo with the whole page in frame helps most. If the print is faint, open “If the page is hard
-          to read” and have it read four times.
+          Another photo may work better: press the page flat, hold the camera straight above it and fill the frame. If the
+          print is faint, open “If the page is hard to read” and have it read four times.
         </p>
       )}
       <div className="mt-6 flex flex-wrap gap-3">
