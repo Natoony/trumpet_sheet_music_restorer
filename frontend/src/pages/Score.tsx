@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { InstrumentPicker } from '../components/InstrumentPicker'
@@ -89,6 +89,16 @@ export default function Score() {
   )
 }
 
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000))
+  return <>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</>
+}
+
 function Working({ job }: { job: JobDetail }) {
   const client = useQueryClient()
   const [error, setError] = useState('')
@@ -111,8 +121,14 @@ function Working({ job }: { job: JobDetail }) {
         <StaffProgress percent={job.progress} label={`Progress of ${job.title}`} />
       </div>
       <p className="mt-3 font-semibold" aria-live="polite">{step}</p>
+      {job.started_at && (
+        <p className="mt-1 tabular-nums text-ink-soft">
+          Running for <Elapsed since={job.started_at} />
+          {job.job_type === 'image' && '. The note above stands still while a page is being read.'}
+        </p>
+      )}
       <p className="mt-1 max-w-prose text-ink-soft">
-        {job.job_type === 'image' ? 'A page takes a few minutes, and longer when it is read four times.' : 'This takes about as long as the recording.'}{' '}
+        {job.job_type === 'image' ? 'A page can take from one to twenty minutes, depending on the computer that reads it.' : 'This takes about as long as the recording.'}{' '}
         You can leave this page. The score will be waiting for you.
       </p>
       {error && <div className="mt-5"><Notice>{error}</Notice></div>}

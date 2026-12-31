@@ -31,6 +31,7 @@ export interface Job {
 }
 
 export interface JobDetail extends Job {
+  started_at: string | null
   logs: string[]
 }
 
