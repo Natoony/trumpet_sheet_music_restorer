@@ -1,4 +1,8 @@
-"""Shared fixtures. Every run gets its own database and storage folder."""
+"""
+Shared fixtures. Every run gets its own database and storage folder.
+
+Set TEST_DATABASE_URL to an empty postgresql+asyncpg:// database to test against PostgreSQL.
+"""
 
 import os
 import tempfile
@@ -9,7 +13,7 @@ _work = Path(tempfile.mkdtemp(prefix="score_tests_"))
 # Set before anything imports app.config, so a developer's .env is never used.
 os.environ.update(
     SECRET_KEY="test-secret-key-that-is-at-least-32-chars-long",
-    DATABASE_URL=f"sqlite+aiosqlite:///{(_work / 'test.db').as_posix()}",
+    DATABASE_URL=os.environ.get("TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{(_work / 'test.db').as_posix()}",
     LOCAL_STORAGE_PATH=str(_work / "storage"),
     JOB_RUNNER="inline",
     ENVIRONMENT="test",
@@ -19,8 +23,18 @@ os.environ.update(
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, make_url
 
+from app.config import settings
 from app.main import app
+
+# Stands in for another request using the database at the same time. It does not wait for locks.
+_url = make_url(settings.DATABASE_URL)
+_sqlite = _url.drivername.startswith("sqlite")
+other_connection = create_engine(
+    _url.set(drivername="sqlite" if _sqlite else "postgresql+psycopg2"),
+    connect_args={"timeout": 0} if _sqlite else {"options": "-c lock_timeout=200"},
+)
 
 PASSWORD = "Valve-Oil-1902"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64

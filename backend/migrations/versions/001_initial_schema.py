@@ -25,7 +25,7 @@ def upgrade() -> None:
         sa.Column('hashed_password', sa.String(length=255), nullable=False),
         sa.Column('full_name', sa.String(length=255), nullable=True),
         sa.Column('avatar_url', sa.String(length=500), nullable=True),
-        sa.Column('tier', sa.Enum('free', 'pro', 'team', 'enterprise', name='subscriptiontier', native_enum=False), nullable=False, server_default='free'),
+        sa.Column('tier', sa.Enum('FREE', 'PRO', 'TEAM', 'ENTERPRISE', name='subscriptiontier', native_enum=False), nullable=False),
         sa.Column('stripe_customer_id', sa.String(length=255), nullable=True),
         sa.Column('stripe_subscription_id', sa.String(length=255), nullable=True),
         sa.Column('subscription_expires_at', sa.DateTime(timezone=True), nullable=True),
@@ -38,8 +38,8 @@ def upgrade() -> None:
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), onupdate=sa.func.now(), nullable=False),
         sa.Column('last_login_at', sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint('id'),
-        sa.UniqueConstraint('email'),
     )
+    op.create_index('ix_users_email', 'users', ['email'], unique=True)
     op.create_index('ix_users_email_active', 'users', ['email', 'is_active'])
     op.create_index('ix_users_tier', 'users', ['tier'])
 
@@ -59,6 +59,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
     )
+    op.create_index('ix_api_keys_user_id', 'api_keys', ['user_id'])
     op.create_index('ix_api_keys_user_active', 'api_keys', ['user_id', 'revoked_at'])
 
     # Refresh Tokens table
@@ -75,6 +76,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
     )
+    op.create_index('ix_refresh_tokens_user_id', 'refresh_tokens', ['user_id'])
     op.create_index('ix_refresh_tokens_user_valid', 'refresh_tokens', ['user_id', 'revoked_at', 'expires_at'])
 
     # Jobs table
@@ -82,8 +84,8 @@ def upgrade() -> None:
         'jobs',
         sa.Column('id', UUID(as_uuid=True), nullable=False),
         sa.Column('user_id', sa.Integer(), nullable=True),
-        sa.Column('job_type', sa.Enum('image', 'audio', 'hybrid', name='jobtype', native_enum=False), nullable=False),
-        sa.Column('status', sa.Enum('pending', 'queued', 'processing', 'completed', 'failed', 'cancelled', name='jobstatus', native_enum=False), nullable=False, server_default='pending'),
+        sa.Column('job_type', sa.Enum('IMAGE', 'AUDIO', 'HYBRID', name='jobtype', native_enum=False), nullable=False),
+        sa.Column('status', sa.Enum('PENDING', 'QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED', name='jobstatus', native_enum=False), nullable=False),
         sa.Column('original_filename', sa.String(length=500), nullable=False),
         sa.Column('original_file_size', sa.Integer(), nullable=False),
         sa.Column('original_content_type', sa.String(length=100), nullable=False),
@@ -111,6 +113,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='SET NULL'),
         sa.PrimaryKeyConstraint('id'),
     )
+    op.create_index('ix_jobs_user_id', 'jobs', ['user_id'])
     op.create_index('ix_jobs_user_status', 'jobs', ['user_id', 'status'])
     op.create_index('ix_jobs_status_created', 'jobs', ['status', 'created_at'])
     op.create_index('ix_jobs_expires', 'jobs', ['expires_at'])
@@ -133,6 +136,8 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
     )
+    op.create_index('ix_corrections_job_id', 'corrections', ['job_id'])
+    op.create_index('ix_corrections_user_id', 'corrections', ['user_id'])
     op.create_index('ix_corrections_job_user', 'corrections', ['job_id', 'user_id'])
     op.create_index('ix_corrections_training', 'corrections', ['consent_for_training'])
 

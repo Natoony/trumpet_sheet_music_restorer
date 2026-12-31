@@ -23,5 +23,6 @@ COPY backend/ .
 
 EXPOSE 8000
 
+# Migrations come first: the app creates missing tables when it starts, but never changes existing ones.
 # Only nginx can reach this port, so its client address headers can be trusted.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"]
