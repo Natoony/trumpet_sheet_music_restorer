@@ -68,6 +68,10 @@ final class AppUITests: XCTestCase {
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
         photograph("finished score")
+        tap(page.buttons["Play the score"])
+        let bar = NSPredicate(format: "label MATCHES 'Pickup|Bar [0-9]+'")
+        find(page.staticTexts.matching(bar).firstMatch, "the score did not play")
+        photograph("playing")
         page.buttons["Save PDF"].tap()
         find(app.otherElements["ActivityListView"], "the share sheet did not open")
     }
