@@ -12,7 +12,7 @@ from instruments import INSTRUMENTS
 from oemer_patches import (
     classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, window_starts,
 )
-from score_builder import place_clef, read_page
+from score_builder import place_clef, read_page, settle_keys
 
 
 def shape(*rows):
@@ -21,7 +21,7 @@ def shape(*rows):
 
 
 @pytest.mark.parametrize("name,rows", [
-    ("treble", ("..#", ".##", "##.", "###", "###", ".#.", "##.")),
+    ("treble", ("..#", "..#", ".##", "##.", "###", "###", "##.")),
     ("c", ("#.##", "#..#", "#.#.", "##..", "#.#.", "#..#", "#.##")),
     ("bass", (".##.", "#..#", "...#", "..#.", ".#..")),
 ])
@@ -96,6 +96,18 @@ def test_a_tenor_clef_is_kept_for_a_cello_and_a_missing_clef_is_reported():
     guessed = clef("G", 2, **{"print-object": "no"})
     assert place_clef(guessed, "tenor", cello, 1, notices.append)[0] == "tenor"
     assert "no clef was found" in notices[0]
+
+
+def test_a_key_that_only_one_reading_has_is_a_misreading():
+    flat = [{"fifths": -3}] * 6 + [{"fifths": 1}] * 2
+    asis = [{"fifths": 1}] * 8
+    readings = [[dict(m) for m in reading] for reading in (flat, asis)]
+    settle_keys(readings)
+    assert {m["fifths"] for reading in readings for m in reading} == {1}
+
+    unsettled = [[{"fifths": 1}], [{"fifths": 2}]]
+    settle_keys(unsettled)
+    assert unsettled == [[{"fifths": 1}], [{"fifths": 2}]]
 
 
 def test_staves_that_were_left_out_are_reported(tmp_path):

@@ -62,23 +62,21 @@ C_CLEF_STEPS = {CClef.ALTO: -6, CClef.TENOR: -8}
 
 def classify_clef(mask: np.ndarray):
     """
-    Names a clef "treble", "bass" or "c" from its shape, or None when unsure.
+    Names a clef "treble", "bass" or "c" from its shape, or None for an empty box.
 
-    oemer calls a C clef one of the other two. Only a C clef is its own mirror
-    image from top to bottom, and only a treble clef is tall and narrow.
+    oemer calls a C clef one of the other two. Only a C clef looks alike from top to
+    bottom: on test pages it matched its mirror image by 56% or more, the others by 25%
+    or less.
     """
     ys, xs = np.nonzero(mask)
     if not len(ys):
         return None
     glyph = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1] > 0
     height, width = glyph.shape
-    if height > 2.1 * width:
-        return "treble"
     flipped = glyph[::-1]
-    alike = (glyph & flipped).sum() / (glyph | flipped).sum()
-    if alike > 0.6:
+    if (glyph & flipped).sum() / (glyph | flipped).sum() > 0.4:
         return "c"
-    return "bass" if alike < 0.45 and height < 1.6 * width else None
+    return "treble" if height > 2.1 * width else "bass"
 
 
 def joined_rows(ink: np.ndarray, rows) -> set:
@@ -263,6 +261,11 @@ def _keep_top_staves(found: dict) -> None:
     # the lines of a single part, and then alters their rhythms to match.
     stafflines.further_infer_track_nums = lambda *args, **kwargs: 1
     extract, align = stafflines.extract, stafflines.align_staffs
+    filter_peaks = stafflines.filter_line_peaks
+
+    # oemer drops lines that stand out by more than 15 deviations. On a page with only
+    # one or two staves, every staff line does.
+    stafflines.filter_line_peaks = lambda peaks, norm, *args: filter_peaks(peaks, np.minimum(norm, 15), *args)
     sort_symbols, build_identity = build.sort_symbols, build.build_identity
 
     def align_and_count(*args, **kwargs):
@@ -308,18 +311,33 @@ def _read_c_clefs() -> None:
     import oemer.build_system as build
     import oemer.symbol_extraction as symbols
     from oemer import layers
-    from oemer.utils import find_closest_staffs
+    from oemer.utils import find_closest_staffs, get_global_unit_size
 
+    parse_clefs_keys = symbols.parse_clefs_keys
     gen_clefs, decode_clef = symbols.gen_clefs, build.decode_clef
     get_chroma, decode_note = build.get_chroma_pitch, build.decode_note
     treble, bass = symbols.ClefType.G_CLEF, symbols.ClefType.F_CLEF
     letters = "CDEFGAB"
+
+    def parse_all_clefs(page, unit, *args, **kwargs):
+        # A C clef holds more ink than oemer allows a clef, which then passes for an accidental.
+        clefs, keys, clef_names, key_names = parse_clefs_keys(page, unit, *args, **kwargs)
+        rest = []
+        for box, name in zip(keys, key_names):
+            x1, y1, x2, y2 = box
+            if y2 - y1 > 3.5 * unit and x2 - x1 < 2.5 * unit and classify_clef(page[y1:y2, x1:x2]) == "c":
+                clefs, clef_names = [*clefs, box], [*clef_names, "gclef"]
+            else:
+                rest.append((box, name))
+        return clefs, [box for box, _ in rest], clef_names, [name for _, name in rest]
 
     def gen_all_clefs(boxes, labels):
         clefs = gen_clefs(boxes, labels)
         page = layers.get_layer("clefs_keys_pred")
         for clef in clefs:
             x1, y1, x2, y2 = clef.bbox
+            if y2 - y1 < 3 * get_global_unit_size():
+                continue  # part of a clef, too little to tell from its shape
             name = classify_clef(page[y1:y2, x1:x2])
             if name == "c":
                 middle = (y1 + y2) / 2
@@ -354,6 +372,7 @@ def _read_c_clefs() -> None:
             element.find("clef").set("print-object", "no")
         return element
 
+    symbols.parse_clefs_keys = parse_all_clefs
     symbols.gen_clefs = gen_all_clefs
     build.get_chroma_pitch = get_any_chroma
     build.decode_note = decode_any_note
@@ -419,6 +438,14 @@ def touching_shapes(shapes: np.ndarray, marks: np.ndarray) -> np.ndarray:
 
 def apply() -> None:
     """Patches the installed oemer. Call before oemer.ete is imported."""
+    import oemer.bbox as bbox
+
+    merge_nearby = bbox.merge_nearby_bbox
+    # A single line of music without sharps or flats has one clef and nothing to merge it with.
+    bbox.merge_nearby_bbox = lambda boxes, *args, **kwargs: (
+        merge_nearby(boxes, *args, **kwargs) if len(boxes) > 1 else list(boxes)
+    )
+
     import oemer.inference as inference
     import oemer.symbol_extraction as symbols
     from oemer import layers

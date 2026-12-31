@@ -307,6 +307,20 @@ def filled_length(measure: dict) -> Fraction:
     return max((n["onset"] + n["duration"] for n in line), default=Fraction(0))
 
 
+def settle_keys(readings: List[List[dict]]) -> None:
+    """Replaces a key that only some readings of a page have by the commonest one they all have."""
+    if not readings:
+        return
+    shared = set.intersection(*({m["fifths"] for m in reading} for reading in readings)) - {None}
+    if not shared:
+        return
+    counts = Counter(m["fifths"] for reading in readings for m in reading)
+    commonest = max(shared, key=lambda fifths: counts[fifths])
+    for measure in (m for reading in readings for m in reading):
+        if measure["fifths"] is not None and measure["fifths"] not in shared:
+            measure["fifths"] = commonest
+
+
 def combine_readings(readings: List[List[dict]], bar: Optional[Fraction] = None):
     """
     Merges several OMR readings of one page by voting bar by bar.
@@ -463,7 +477,9 @@ def build_score(
     for index, page in enumerate(xml_paths):
         paths = page if isinstance(page, (list, tuple)) else [page]
         readings = [read_page(p, index + 1, instrument, notice) for p in paths]
-        merged, disputed = combine_readings([r for r in readings if r], wanted)
+        readings = [r for r in readings if r]
+        settle_keys(readings)
+        merged, disputed = combine_readings(readings, wanted)
         for position, measure in enumerate(merged):
             measure["disputed"] = position in disputed
         measures.extend(merged)
