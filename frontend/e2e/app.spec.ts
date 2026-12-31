@@ -218,8 +218,11 @@ test('transcribe a recording, correct it and save every format', async ({ page }
     expect((await readFile(await file.path())).toString('latin1').startsWith(start)).toBe(true)
   }
 
+  // Playing opens the note buttons. Stop has to stay where Play was, or a tap on it changes a note.
+  const place = await page.getByRole('button', { name: 'Play the score' }).evaluate((button) => button.getBoundingClientRect().top + scrollY)
   await page.getByRole('button', { name: 'Play the score' }).click()
   await expect(page.locator('.score .selected[data-i="1"]')).toBeVisible()
+  expect(await page.getByRole('button', { name: 'Stop' }).evaluate((button) => button.getBoundingClientRect().top + scrollY)).toBe(place)
   await page.getByRole('button', { name: 'Stop' }).click()
 })
 
