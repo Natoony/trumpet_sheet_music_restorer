@@ -92,7 +92,11 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
     skipped_staff = "joined-staves" in left_out
     if "lost-staves" in left_out:
         notice(f"Page {page_number}: {left_out['lost-staves']} line(s) of music could not be read and are missing.")
+    if "uncounted-rests" in left_out:
+        notice(f"Page {page_number}: the number over {left_out['uncounted-rests']} long rest(s) could not be read. "
+               "Each was written as one bar.")
     pending_system = False
+    tied = None
 
     for index, element in enumerate(parts[0].findall("measure")):
         new_system = index == 0 or element.find("print[@new-system='yes']") is not None
@@ -147,6 +151,12 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
                     if clef_shift:
                         position = STEPS.index(step) + 7 * octave + clef_shift
                         pitch = [STEPS[position % 7], alter, position // 7]
+                # A tied note keeps the sharp or flat of the note it is tied to, even in a new bar.
+                ties = {tie.get("type") for tie in child.findall("tie")}
+                if pitch and tied and "stop" in ties and (tied[0], tied[2]) == (pitch[0], pitch[2]):
+                    pitch[1] = tied[1]
+                if pitch:
+                    tied = pitch if "start" in ties else None
                 measure["notes"].append({
                     "element": child, "onset": onset, "duration": duration,
                     "pitch": pitch, "original_step": original_step, "voice": child.findtext("voice", "1"),

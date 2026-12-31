@@ -2,6 +2,7 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -9,12 +10,14 @@ import pymupdf
 import pytest
 import soundfile
 
+import restore_score
+from _copista_runner import DIGITS, bar_middles, fix_accidentals, read_number
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
 from oemer_patches import (
     classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, unread_staves, window_starts,
 )
-from restore_score import MAX_PAGES, load_input_pages
+from restore_score import MAX_PAGES, flatten_staves, load_input_pages
 from score_builder import place_clef, read_page, settle_keys
 
 
@@ -191,3 +194,108 @@ def test_the_lowest_and_highest_instruments_are_heard(tmp_path, notes):
     soundfile.write(source, np.concatenate(tones), rate)
     result = asyncio.run(transcribe_audio_file(source, engine="auto"))
     assert [segment.midi_note for segment in result.segments] == list(notes)
+
+
+def staves(slope):
+    page = np.full((900, 1200), 235, np.uint8)
+    x = np.arange(1200)
+    for top in (150, 400, 650):
+        for line in range(5):
+            y = (top + 14 * line + slope(x)).astype(int)
+            page[y, x] = page[y + 1, x] = 30
+    return page
+
+
+@pytest.mark.parametrize("slope", [
+    lambda x: 0.05 * x,
+    lambda x: 20 * np.sin(x / 1200 * np.pi),
+])
+def test_bent_and_sloping_staves_are_made_level(slope):
+    page = staves(slope)
+    page[:, 700:] = page[:, 700:] * 0.6  # a shadow
+    level = flatten_staves(page)
+    top_line = [np.flatnonzero(level[:, x] < 160)[0] for x in range(60, 1141, 60)]
+    assert max(top_line) - min(top_line) <= 2
+    assert np.median(level[:, 800:]) > 240
+
+
+@pytest.mark.parametrize("number", ["2", "8", "16"])
+def test_the_number_over_a_long_rest_is_read(number):
+    space = 16
+    area = np.full((4 * space, 6 * space), 230, np.uint8)
+    x = 48 - 11 * len(number)
+    for digit in number:
+        dots = np.unpackbits(np.frombuffer(bytes.fromhex(DIGITS[digit][0]), np.uint8)).reshape(24, 16)
+        area[-28:, x:x + 20][cv2.resize(dots, (20, 28)) > 0] = 20
+        x += 22
+    assert read_number(area, space) == number
+
+
+def test_blank_paper_has_no_number():
+    assert read_number(np.full((64, 96), 230, np.uint8), 16) == ""
+
+
+def test_only_printed_accidentals_change_a_note():
+    """A flat lasts to the end of its bar, is held by a tie, and is not invented."""
+    symbols, tokens = [], {}
+
+    def add(kind, x, position, bar, heard=None, width=10):
+        y = 100 - 5 * position
+        box = (x - width / 2, y - 14, x + width / 2, y + 6) if kind == "accid_flat" else (x - width / 2, y - 5, x + width / 2, y + 5)
+        symbols.append(SimpleNamespace(i=len(symbols), cls=kind, staff=0, bar=bar, box=box, cx=x, cy=(box[1] + box[3]) / 2))
+        tokens[len(symbols) - 1] = {"real": {"p": 1.0}, "cls": {"v": kind}, "pos": {"v": position}, "alter": {"v": heard}}
+        return tokens[len(symbols) - 1]
+
+    invented = add("note_quarter", 20, 4, 0, heard=-1)
+    add("accid_flat", 45, 2, 0)
+    flat, again = add("note_quarter", 60, 2, 0), add("note_quarter", 90, 2, 0)
+    tied, later = add("note_quarter", 130, 2, 1), add("note_quarter", 160, 2, 1, heard=-1)
+    add("curve", 110, 3, 1, width=40)
+    fix_accidentals(SimpleNamespace(
+        layout=SimpleNamespace(syms=symbols, staves=[SimpleNamespace(sp=10, mid=100)]), tok=tokens))
+    assert [n["alter"]["v"] for n in (invented, flat, again, tied, later)] == ["key", -1, -1, -1, "key"]
+
+
+def test_a_tied_note_keeps_its_flat_and_unread_rests_are_reported(tmp_path):
+    note = "<note><pitch><step>G</step>{}<octave>5</octave></pitch><duration>4</duration><tie type='{}'/></note>"
+    path = tmp_path / "page.musicxml"
+    path.write_text(
+        "<score-partwise><identification><miscellaneous><miscellaneous-field name='uncounted-rests'>2"
+        "</miscellaneous-field></miscellaneous></identification><part id='P1'>"
+        f"<measure number='1'><attributes><divisions>1</divisions></attributes>{note.format('<alter>-1</alter>', 'start')}"
+        f"</measure><measure number='2'>{note.format('', 'stop')}</measure></part></score-partwise>")
+    notices = []
+    first, second = read_page(path, 1, INSTRUMENTS["trumpet"], notices.append)
+    assert first["notes"][0]["pitch"] == second["notes"][0]["pitch"] == ["G", -1, 5]
+    assert "2 long rest(s)" in notices[0]
+
+
+def test_oemer_reads_the_page_when_copista_cannot(tmp_path, monkeypatch):
+    page = tmp_path / "page.png"
+    cv2.imwrite(str(page), staves(lambda x: 0 * x))
+
+    def read(image, folder, engine, audiveris):
+        if engine == "copista":
+            raise RuntimeError("no")
+        return [engine]
+
+    monkeypatch.setattr(restore_score, "run_omr_on_page", read)
+    assert restore_score.read_page_with_omr(
+        page, page, tmp_path, 0, False, False, False, "copista", "audiveris", False) == ["oemer"]
+
+
+def test_a_note_in_the_middle_of_its_bar_is_looked_for_again():
+    """Its place on the page is right, and a bar whose middle is already read is left alone."""
+    bars = [{"cls": "measure", "conf": 1.0, "xyxy": [x, 100, x + 400, 180]} for x in (100, 500)]
+    read = {"cls": "note_quarter", "conf": 1.0, "xyxy": [690, 130, 710, 150]}
+
+    class Detector:
+        def run_array(self, sheet, scale, conf, cand_conf):
+            assert sheet.shape == (192, 1280)
+            note = {"cls": "note_eighth", "xyxy": [59, 91, 69, 101]}
+            edge = {"cls": "note_eighth", "xyxy": [120, 91, 130, 101]}
+            return [edge, note, {"cls": "beam", "xyxy": [59, 91, 69, 101]}], [], np.array([[1], [2], [3]])
+
+    found, features = bar_middles(Detector(), np.full((400, 1000), 255, np.uint8), 0.5, [*bars, read])
+    assert [s["xyxy"] for s in found] == [[290, 130, 310, 150]]
+    assert features.tolist() == [[2]]
