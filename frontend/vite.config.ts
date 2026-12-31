@@ -31,6 +31,8 @@ export default defineConfig(({ mode }) => ({
         globIgnores: ['**/{html2canvas,purify,index.es}*'], // parts of jsPDF that are never used
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/api\//],
+        // Kept once an instrument has been played, rather than sending all of them to everyone.
+        runtimeCaching: [{ urlPattern: /\.flac$/, handler: 'CacheFirst', options: { cacheName: 'instrument-sounds' } }],
       },
     }),
   ],

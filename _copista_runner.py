@@ -201,6 +201,56 @@ def rest_counts(reading, image: np.ndarray) -> tuple:
     return found, unclear
 
 
+def bar_middles(detector, page: np.ndarray, scale: float, symbols: list) -> tuple:
+    """
+    The detector finds one symbol at each point, so the box around a whole bar hides a note, rest or
+    accidental right in the bar's middle. Looks again at those spots with the bar lines cut away.
+    """
+    page = cv2.resize(page, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    centre = lambda box: ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+    others = [centre(s["xyxy"]) for s in symbols if s["cls"].partition("_")[0] in ("note", "rest", "accid")]
+    spots = []
+    for bar in symbols:
+        if bar["cls"] != "measure" or bar["conf"] < 0.3:
+            continue
+        (x, y), space = centre(bar["xyxy"]), (bar["xyxy"][3] - bar["xyxy"][1]) / 4
+        if not any(abs(x - a) < 0.6 * space and abs(y - b) < 0.6 * space for a, b in others):
+            spots.append((x, y, space, bar["xyxy"]))
+    if not spots:
+        return [], None
+    # All cut-outs go on one sheet. The spot is off-centre in its cut-out, so nothing hides it again.
+    wide, tall, across = 160, 192, 8
+    sheet = np.full((tall * -(-len(spots) // across), wide * across), 255, np.uint8)
+    corners = []
+    for i, (x, y, space, bar) in enumerate(spots):
+        left, top = round(x * scale) - 64, round(y * scale) - 96
+        inset = 0.4 * space
+        x1, x2 = max(left, 0, round((bar[0] + inset) * scale)), min(left + wide - 8, round((bar[2] - inset) * scale))
+        y1, y2 = max(top, 0), min(top + tall, page.shape[0])
+        column, row = i % across * wide, i // across * tall
+        if x2 > x1:
+            sheet[row + y1 - top:row + y2 - top, column + x1 - left:column + x2 - left] = page[y1:y2, x1:x2]
+        corners.append((left - column, top - row))
+    found, _, features = detector.run_array(sheet.astype(np.float32) / 255, 1.0, conf=0.3, cand_conf=0.3)
+    kept = []
+    for i, symbol in enumerate(found):
+        if symbol["cls"].partition("_")[0] not in ("note", "rest", "accid"):
+            continue
+        x, y = centre(symbol["xyxy"])
+        spot = int(y // tall) * across + int(x // wide)
+        if spot >= len(spots):
+            continue
+        dx, dy = corners[spot]
+        box = [(symbol["xyxy"][0] + dx) / scale, (symbol["xyxy"][1] + dy) / scale,
+               (symbol["xyxy"][2] + dx) / scale, (symbol["xyxy"][3] + dy) / scale]
+        x, y = centre(box)
+        if max(abs(x - spots[spot][0]), abs(y - spots[spot][1])) < 0.6 * spots[spot][2]:
+            kept.append(i)
+            symbol["xyxy"] = box
+            symbol["bbox"] = [box[0], box[1], box[2] - box[0], box[3] - box[1]]
+    return [found[i] for i in kept], features[kept]
+
+
 def read_page(image_path: Path) -> str:
     import torch
     from PIL import Image
@@ -224,7 +274,12 @@ def read_page(image_path: Path) -> str:
     better = detect.imgsz_for(seen, long_side)
     if seen and abs(better / size - 1) > detect.SPACE_AGREE:
         # The staff finder was fooled; read again at the size that the bars themselves show.
-        symbols, faint, features = detector.run_array(*detector.prepare(page, better), cand_conf=0.01)
+        size = better
+        symbols, faint, features = detector.run_array(*detector.prepare(page, size), cand_conf=0.01)
+    hidden, their_features = bar_middles(detector, np.asarray(page), size / long_side, symbols)
+    if hidden:
+        features = np.concatenate([features[:len(symbols)], their_features, features[len(symbols):]])
+        symbols = symbols + hidden
     for symbol in symbols:
         # Nothing else looks like the thick bar of a long rest, and its bar folds away when it is doubted.
         if symbol["cls"] == "multiRest" and symbol["conf"] > 0.25:

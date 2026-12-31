@@ -1,14 +1,18 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Play, Square } from 'lucide-react'
+import { Tempo } from '../components/Fields'
 import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { PdfPages } from '../components/PdfPages'
 import { StaffProgress } from '../components/StaffProgress'
 import { OutOfRange, ToCheck, type BarsToCheck } from '../components/ToCheck'
 import { api, ApiError, fetchFile, type JobDetail } from '../lib/api'
-import { CONCERT, instrumentOf, type NoteOutOfRange } from '../lib/instruments'
+import { CONCERT, instrumentOf, type Instrument, type NoteOutOfRange } from '../lib/instruments'
+import { readMusicXml } from '../lib/musicxml'
 import { partFilename, saveFile } from '../lib/platform'
+import { playScore } from '../lib/scribe/audio'
 import { isRunning, useJob } from '../lib/useJob'
 
 interface PartDetail {
@@ -76,8 +80,8 @@ export default function Score() {
       </div>
       {job.status === 'failed' && (
         <p className="mt-5 max-w-prose">
-          A flat, evenly lit photo with the whole page in frame helps most. If the print is faint, open “If the page is hard
-          to read” and have it read four times.
+          Another photo may work better: press the page flat, hold the camera straight above it and fill the frame. If the
+          print is faint, open “If the page is hard to read” and have it read four times.
         </p>
       )}
       <div className="mt-6 flex flex-wrap gap-3">
@@ -87,6 +91,16 @@ export default function Score() {
       <Log job={job} />
     </div>
   )
+}
+
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000))
+  return <>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</>
 }
 
 function Working({ job }: { job: JobDetail }) {
@@ -111,8 +125,14 @@ function Working({ job }: { job: JobDetail }) {
         <StaffProgress percent={job.progress} label={`Progress of ${job.title}`} />
       </div>
       <p className="mt-3 font-semibold" aria-live="polite">{step}</p>
+      {job.started_at && (
+        <p className="mt-1 tabular-nums text-ink-soft">
+          Running for <Elapsed since={job.started_at} />
+          {job.job_type === 'image' && '. The note above stands still while a page is being read.'}
+        </p>
+      )}
       <p className="mt-1 max-w-prose text-ink-soft">
-        {job.job_type === 'image' ? 'A page takes a few minutes, and longer when it is read four times.' : 'This takes about as long as the recording.'}{' '}
+        {job.job_type === 'image' ? 'A page can take from one to twenty minutes, depending on the computer that reads it.' : 'This takes about as long as the recording.'}{' '}
         You can leave this page. The score will be waiting for you.
       </p>
       {error && <div className="mt-5"><Notice>{error}</Notice></div>}
@@ -127,6 +147,7 @@ function Finished({ job }: { job: JobDetail }) {
   const instrument = instrumentOf(params.get('for')) ?? CONCERT
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
+  const [bpm, setBpm] = useState<number>()
   const path = `/jobs/${job.id}/parts/${instrument.id}`
   const kept = { staleTime: Infinity, placeholderData: keepPreviousData }
   const pdf = useQuery({ queryKey: ['pdf', path], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
@@ -165,6 +186,7 @@ function Finished({ job }: { job: JobDetail }) {
         </button>
         <Delete job={job} />
       </div>
+      <Player key={instrument.id} job={job} instrument={instrument} bpm={bpm} onTempo={setBpm} />
       <p className="mt-6 max-w-prose text-ink-soft">
         Check it against the original before you play from it. To correct a note, open the MusicXML file in MuseScore or
         another notation program.
@@ -181,6 +203,61 @@ function Finished({ job }: { job: JobDetail }) {
         {pdf.data && !pdf.error && <PdfPages file={pdf.data} title={job.title} />}
       </div>
     </>
+  )
+}
+
+const USUAL_TEMPO = 96
+
+/** Plays the notes as they sound, whichever instrument they are written out for. */
+function Player({ job, instrument, bpm, onTempo }: {
+  job: JobDetail
+  instrument: Instrument
+  bpm?: number
+  onTempo: (bpm: number) => void
+}) {
+  const [playing, setPlaying] = useState(false)
+  const [bar, setBar] = useState<string>()
+  const [error, setError] = useState('')
+  const stopPlaying = useRef(() => {})
+  const { data: tune, error: missing } = useQuery({
+    queryKey: ['tune', job.id],
+    queryFn: async () => readMusicXml(await (await fetchFile(`/jobs/${job.id}/parts/${CONCERT.id}/xml`)).text()),
+    staleTime: Infinity,
+  })
+  const tempo = bpm ?? tune?.bpm ?? USUAL_TEMPO
+
+  const stop = useCallback(() => {
+    stopPlaying.current()
+    stopPlaying.current = () => {}
+    setPlaying(false)
+    setBar(undefined)
+  }, [])
+  useEffect(() => () => stopPlaying.current(), [])
+
+  const play = () => {
+    if (playing) return stop()
+    setError('')
+    setPlaying(true)
+    stopPlaying.current = playScore(tune!.events, { bpm: tempo, swing: false }, 1, instrument.program, (index) => setBar(tune!.bars[index]), (problem) => {
+      stop()
+      if (problem) setError(messageOf(problem))
+    })
+  }
+
+  return (
+    <div className="mt-6">
+      <div className="max-w-[11rem]">
+        <Tempo bpm={tempo} hint="Quarter notes a minute." onChange={(wanted) => { stop(); onTempo(wanted) }} />
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button className="btn btn-secondary" onClick={play} disabled={!tune?.events.length}>
+          {playing ? <Square size={16} aria-hidden /> : <Play size={16} aria-hidden />}
+          {playing ? 'Stop' : 'Play the score'}
+        </button>
+        {playing && <p className="tabular-nums text-ink-soft">{bar === undefined ? 'Getting the sound ready…' : bar === '0' ? 'Pickup' : `Bar ${bar}`}</p>}
+      </div>
+      {(error || missing) && <div className="mt-3"><Notice>{error || messageOf(missing)}</Notice></div>}
+    </div>
   )
 }
 

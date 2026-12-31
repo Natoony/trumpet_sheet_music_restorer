@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from app.pipelines import CannotRead
 from app.utils.storage import get_storage
 from app.workers import runner
 from tests.conftest import PASSWORD
@@ -140,14 +141,18 @@ def test_uploaded_filename_cannot_leave_the_work_folder(client, sign_in, upload,
     assert wait_for(created.json()["id"], headers)["status"] == "completed"
 
 
-def test_failed_job_reports_the_reason(client, sign_in, upload, wait_for, monkeypatch):
+@pytest.mark.parametrize("error, shown", [
+    (CannotRead("No notes were found."), "No notes were found."),
+    (RuntimeError("/srv/app failed"), "Something went wrong while reading this file. Please try again."),
+])
+def test_failed_job_reports_the_reason(client, sign_in, upload, wait_for, monkeypatch, error, shown):
     async def broken(**kwargs):
-        raise RuntimeError("No staff lines found")
+        raise error
 
     monkeypatch.setattr(runner, "load_pipeline", lambda job_type: broken)
     headers = sign_in("fail@example.com")
     job = wait_for(upload(headers).json()["id"], headers)
-    assert (job["status"], job["error_message"]) == ("failed", "No staff lines found")
+    assert (job["status"], job["error_message"]) == ("failed", shown)
 
 
 def test_cancelled_job_stays_cancelled(client, sign_in, upload, wait_for, monkeypatch):

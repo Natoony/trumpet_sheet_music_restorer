@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "backend"))
 import uvicorn
 
 from app.api.v1 import jobs
+from app.pipelines import CannotRead
 from app.workers import runner
 
 SCORE = (Path(__file__).parents[2] / "backend/tests/data/saved_trumpet_part.musicxml").read_bytes()
@@ -54,7 +55,7 @@ def staff_pdf(pages: int) -> bytes:
 
 async def stand_in(input_path, work_dir, options, progress_callback):
     if options.get("title") == "Unreadable":
-        raise ValueError("No staves were found on this page.")
+        raise CannotRead("No staves were found on this page.")
     for step, progress, message in [
         ("load", 15, "Loaded 1 page(s)"),
         ("omr_1", 30, "Running OMR on page 1"),

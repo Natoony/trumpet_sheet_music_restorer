@@ -9,6 +9,7 @@ import librosa
 import numpy as np
 
 from app.config import settings
+from app.pipelines import CannotRead
 from app.schemas.audio import AudioSegment, OnsetInfo, TranscriptionResult
 from app.utils.logging import get_logger
 
@@ -351,7 +352,7 @@ async def transcribe_audio_file(
     )
     duration = len(audio) / sr
     if duration > limit:
-        raise ValueError(f"Recordings can be up to {limit // 60} minutes long")
+        raise CannotRead(f"Recordings can be up to {limit // 60} minutes long.")
 
     # Detect onsets
     logger.info("Detecting onsets")
@@ -421,7 +422,7 @@ async def transcribe_audio_file(
         engine_used = "pyin"
 
     if not segments:
-        raise RuntimeError("No notes were heard. Try a clear recording of one melody.")
+        raise CannotRead("No notes were heard. Try a clear recording of one melody.")
 
     # Estimate tempo
     if tempo_hint_bpm:

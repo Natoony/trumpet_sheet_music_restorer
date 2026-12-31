@@ -11,7 +11,7 @@ import pytest
 import soundfile
 
 import restore_score
-from _copista_runner import DIGITS, fix_accidentals, read_number
+from _copista_runner import DIGITS, bar_middles, fix_accidentals, read_number
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
 from oemer_patches import (
@@ -282,3 +282,20 @@ def test_oemer_reads_the_page_when_copista_cannot(tmp_path, monkeypatch):
     monkeypatch.setattr(restore_score, "run_omr_on_page", read)
     assert restore_score.read_page_with_omr(
         page, page, tmp_path, 0, False, False, False, "copista", "audiveris", False) == ["oemer"]
+
+
+def test_a_note_in_the_middle_of_its_bar_is_looked_for_again():
+    """Its place on the page is right, and a bar whose middle is already read is left alone."""
+    bars = [{"cls": "measure", "conf": 1.0, "xyxy": [x, 100, x + 400, 180]} for x in (100, 500)]
+    read = {"cls": "note_quarter", "conf": 1.0, "xyxy": [690, 130, 710, 150]}
+
+    class Detector:
+        def run_array(self, sheet, scale, conf, cand_conf):
+            assert sheet.shape == (192, 1280)
+            note = {"cls": "note_eighth", "xyxy": [59, 91, 69, 101]}
+            edge = {"cls": "note_eighth", "xyxy": [120, 91, 130, 101]}
+            return [edge, note, {"cls": "beam", "xyxy": [59, 91, 69, 101]}], [], np.array([[1], [2], [3]])
+
+    found, features = bar_middles(Detector(), np.full((400, 1000), 255, np.uint8), 0.5, [*bars, read])
+    assert [s["xyxy"] for s in found] == [[290, 130, 310, 150]]
+    assert features.tolist() == [[2]]

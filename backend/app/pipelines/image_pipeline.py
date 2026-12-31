@@ -46,7 +46,7 @@ async def run_image_pipeline(
     override_time = options.get("override_time")
     written_for = options.get("written_for", "concert")
     mark_cutoffs = options.get("mark_cutoffs", False)
-    thorough = options.get("thorough", True)  # Default to thorough mode
+    thorough = options.get("thorough", False)
     title = options.get("title")
     composer = options.get("composer")
 
@@ -98,7 +98,7 @@ async def run_image_pipeline(
             restored_previews.append(clean_page.read_bytes())
 
             # OMR - now returns List[Path] (multiple readings per page)
-            await log_step(f"omr_{idx+1}", page_progress + 5, f"Running OMR on page {idx+1}")
+            await log_step(f"omr_{idx+1}", page_progress + 5, f"Reading the notes on page {idx+1}. This is the longest step.")
             readings = rts.read_page_with_omr(
                 raw_img_path=raw_page,
                 clean_page=clean_page,

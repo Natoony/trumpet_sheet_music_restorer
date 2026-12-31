@@ -88,6 +88,7 @@ The browser tests start their own server with an empty database. Set `PYTHON` to
 |---|---|
 | `frontend/src/pages` | The screens |
 | `frontend/src/lib/scribe` | Finding notes in a recording, drawing and editing the score |
+| `frontend/src/assets/samples` | The instrument sounds, made by `frontend/scripts/make_samples.py` |
 | `frontend/ios` | The Xcode project |
 | `backend/app` | Accounts, uploads and jobs |
 | `restore_score.py`, `score_builder.py` | Cleaning, reading and rebuilding a page. Also works from the command line |
@@ -99,3 +100,5 @@ More: [how it fits together](ARCHITECTURE.md), [the design](DESIGN.md), [Python 
 ## Licence
 
 MIT. Built on oemer, music21, MuseScore, OpenCV, librosa and Capacitor.
+
+The instrument sounds come from the FluidR3 soundfont, copyright (c) 2000-2002, 2008 Frank Wen, under the [MIT licence](frontend/public/sounds-licence.txt).

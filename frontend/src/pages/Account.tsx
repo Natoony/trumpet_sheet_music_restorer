@@ -55,6 +55,8 @@ export function Account() {
       ) : (
         <button className="btn mt-5 border-danger-ink text-danger-ink hover:bg-danger" onClick={() => setAsking(true)}>Delete account</button>
       )}
+
+      <p className="mt-10 text-[0.9375rem] text-ink-soft">Instrument sounds: FluidR3 by Frank Wen, under the MIT licence.</p>
     </div>
   )
 }

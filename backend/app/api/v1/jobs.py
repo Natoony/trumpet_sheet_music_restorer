@@ -421,6 +421,7 @@ def _job_to_response(job: Job) -> JobResponse:
 def _job_to_detail(job: Job) -> JobDetail:
     return JobDetail(
         **_job_to_response(job).model_dump(),
+        started_at=job.started_at,
         options=job.options,
         original_file_size=job.original_file_size,
         original_content_type=job.original_content_type,
@@ -437,6 +438,7 @@ def _job_to_progress_update(job: Job) -> JobProgressUpdate:
         status=job.status,
         progress=job.progress,
         current_step=job.current_step,
+        started_at=job.started_at,
         steps_completed=job.steps_completed,
         logs=job.logs,
         error_message=job.error_message,
