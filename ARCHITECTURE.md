@@ -26,6 +26,10 @@ All of it is in `frontend/src/lib/scribe` and runs on the device:
 
 The server has its own audio route, which uses librosa's pYIN pitch tracker, or CREPE if you install it. The app does not use it.
 
+## Playing a score
+
+`playScore` in `audio.ts` plays notes that are at concert pitch, with the recorded sound of the instrument's `program` from `sounds.ts`. A finished scan is played from its concert pitch MusicXML, which `musicxml.ts` reads, so it sounds the same height whichever instrument it is written out for. Each instrument is one file of 45 to 740 KB, fetched when it is first played. The iOS app has all of them inside.
+
 ## Signing in
 
 - Access tokens last 15 minutes and are kept in memory only.
