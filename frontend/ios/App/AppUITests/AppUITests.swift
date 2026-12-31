@@ -8,6 +8,16 @@ final class AppUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app.launch()
+        // The keychain outlives a test, so the last one may still be signed in.
+        let account = page.links["Account"]
+        let ready = NSPredicate { _, _ in account.exists || self.page.links["Create an account"].exists }
+        wait(for: [expectation(for: ready, evaluatedWith: nil)], timeout: 120)
+        if account.exists {
+            account.tap()
+            tap(page.buttons["Sign out"])
+            tap(page.links["Create an account"])
+            tap(page.links["Trumpet Restorer"])
+        }
     }
 
     override func tearDown() {
@@ -15,7 +25,7 @@ final class AppUITests: XCTestCase {
     }
 
     func testSignUpAndComeBack() {
-        XCTAssert(page.links["Create an account"].waitForExistence(timeout: 120), "the first screen did not appear")
+        find(page.links["Create an account"], "the first screen did not appear")
         photograph("first screen")
         XCTAssertGreaterThanOrEqual(page.links["Sign in"].frame.minY, 44, "the header is under the status bar")
         signUp()
@@ -40,7 +50,9 @@ final class AppUITests: XCTestCase {
         tap(page.staticTexts["Choose a file"])
         tap(app.buttons["Photo Library"])
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-        tap(photo)
+        find(photo, "the photo library is empty")
+        sleep(3) // it cannot be tapped while the library slides in
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let add = app.buttons["Add"]
         if add.waitForExistence(timeout: 5) { add.tap() }
         find(page.buttons["Restore this page"], "the photo was not taken over")
@@ -65,9 +77,9 @@ final class AppUITests: XCTestCase {
         sleep(3)
         photograph("recording")
         stop.tap()
-        // The Mac has no instrument to listen to, so silence is the right answer.
-        find(page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No notes were heard'")).firstMatch,
-             "the recording was not listened to")
+        // What the build machine's microphone picks up varies, so a score and "no notes" are both right.
+        let heard = NSPredicate(format: "label BEGINSWITH 'No notes were heard' OR label BEGINSWITH 'Tap a note'")
+        find(page.staticTexts.matching(heard).firstMatch, "the recording was not listened to")
     }
 
     private func signUp() {
