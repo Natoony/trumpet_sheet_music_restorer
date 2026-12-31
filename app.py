@@ -16,6 +16,10 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
+if __name__ != "__main__":
+    # The backend package is also called "app". Importing this file by mistake must not start a server.
+    raise ImportError("This is the Streamlit app. Put backend/ before the project folder on sys.path.")
+
 if sys.version_info < (3, 11):
     raise SystemExit(
         f"This app needs Python 3.11 or newer. You are using {sys.version.split()[0]}. "
