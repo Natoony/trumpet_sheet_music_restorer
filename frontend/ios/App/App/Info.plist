@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Trumpet Restorer</string>
+	<string>Sheet Music Restorer</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -32,7 +32,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo of a page of sheet music to restore it.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Reach a Trumpet Restorer server on your own network.</string>
+	<string>Reach a Sheet Music Restorer server on your own network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record your playing to write it out as sheet music. The recording stays on this device.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
