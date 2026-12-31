@@ -26,8 +26,8 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "backend"))
 
 import uvicorn
 
-from app.pipelines import CannotRead
 from app.api.v1 import jobs
+from app.pipelines import CannotRead
 from app.workers import runner
 
 SCORE = (Path(__file__).parents[2] / "backend/tests/data/saved_trumpet_part.musicxml").read_bytes()

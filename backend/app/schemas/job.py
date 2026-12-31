@@ -134,6 +134,7 @@ class JobResponse(BaseModel):
 class JobDetail(JobResponse):
     """Job response with full details."""
 
+    started_at: Optional[datetime]
     options: Dict[str, Any]
     original_file_size: int
     original_content_type: str
@@ -167,6 +168,7 @@ class JobProgressUpdate(BaseModel):
     status: JobStatus
     progress: int
     current_step: Optional[str]
+    started_at: Optional[datetime]
     steps_completed: List[str]
     logs: List[str]
     error_message: Optional[str] = None

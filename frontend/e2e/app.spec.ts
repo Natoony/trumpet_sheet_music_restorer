@@ -185,6 +185,7 @@ test('a running scan can be cancelled, and progress works without a WebSocket', 
   await signUp(page)
   await upload(page, 'Slow')
   await expect(page.getByText('Reading the notes, page 1')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/^Running for 0:\d\d/)).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByText('You cancelled this one.')).toBeVisible()
 })
