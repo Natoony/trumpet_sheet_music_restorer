@@ -153,7 +153,8 @@ def segments_to_music21(
             n = note.Note(seg.midi_note)
             if active_key.sharps < 0 and n.pitch.accidental:
                 n.pitch = n.pitch.getEnharmonic()  # music21 names black keys as sharps
-            dur_ql = (seg.end_time - seg.start_time) * (transcription.estimated_tempo_bpm / 60.0)
+            # Measured from the last written note, so that rounding does not add up over the tune.
+            dur_ql = seg.end_time * (transcription.estimated_tempo_bpm / 60.0) - current_offset
             quant_dur, tuplet = quantize_duration(dur_ql, transcription.estimated_tempo_bpm, active_ts.ratioString, grid_res)
 
             n.duration = duration.Duration(quant_dur)

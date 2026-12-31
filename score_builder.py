@@ -62,7 +62,7 @@ def load_musicxml(path: Path) -> ET.Element:
     else:
         root = ET.parse(path).getroot()
     if root.tag != "score-partwise":
-        raise ValueError(f"Unsupported MusicXML layout '{root.tag}' in {path}")
+        raise ValueError(f"Unsupported MusicXML layout '{root.tag}' in {Path(path).name}")
     return root
 
 
@@ -84,7 +84,10 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
     omr_fifths: Optional[int] = None  # the key the engine used to spell pitches
     time_sig = None
     clef, clef_shift = clefs[0], 0
-    skipped_staff = False
+    left_out = {f.get("name"): f.text for f in root.iter("miscellaneous-field")}
+    skipped_staff = "joined-staves" in left_out
+    if "lost-staves" in left_out:
+        notice(f"Page {page_number}: {left_out['lost-staves']} line(s) of music could not be read and are missing.")
     pending_system = False
 
     for index, element in enumerate(parts[0].findall("measure")):
@@ -111,7 +114,7 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
                     time_sig = (child.findtext("time/beats"), child.findtext("time/beat-type"))
                 for sign in child.findall("clef"):
                     if sign.get("number", "1") == "1":
-                        clef, clef_shift = place_clef(sign, instrument, from_oemer, page_number, notice)
+                        clef, clef_shift = place_clef(sign, clef, instrument, page_number, notice)
             elif child.tag in ("backup", "forward"):
                 amount = Fraction(int(child.findtext("duration") or 0), divisions)
                 cursor += -amount if child.tag == "backup" else amount
@@ -160,19 +163,23 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
         measures.append(measure)
 
     if skipped_staff:
-        notice(f"Page {page_number} has music on a second staff, such as a piano left hand. It was left out.")
+        notice(
+            f"Page {page_number} has several staves played together, such as a piano's two hands. "
+            "Only the top staff was kept."
+        )
     return measures
 
 
-def place_clef(sign: ET.Element, instrument: dict, from_oemer: bool, page_number: int, notice: Callable):
+def place_clef(sign: ET.Element, current: str, instrument: dict, page_number: int, notice: Callable):
     """Returns the clef the page must have, and the steps to move notes that were read in another."""
     clefs = instrument["clefs"]
     where = (sign.findtext("sign"), int(sign.findtext("line") or 0))
     read = next((name for name, (*place, _) in CLEFS.items() if tuple(place) == where), "treble")
-    # oemer only knows treble and bass clef, and calls a C clef one of those.
-    unreadable = from_oemer and clefs[0] in ("alto", "tenor")
-    clef = read if read in clefs and not unreadable else clefs[0]
-    if clef != read and not unreadable:
+    guessed = sign.get("print-object") == "no"  # the reader saw no clef
+    clef = current if guessed else read if read in clefs else clefs[0]
+    if guessed:
+        notice(f"Page {page_number}: no clef was found at the start, so {clef} clef was used.")
+    elif clef != read:
         notice(
             f"Page {page_number}: a {read} clef was read, which {instrument['name']} parts do not "
             f"use. Its notes were taken as {clef} clef."
@@ -298,6 +305,20 @@ def signature(measure: dict) -> tuple:
 def filled_length(measure: dict) -> Fraction:
     line = single_line(measure)
     return max((n["onset"] + n["duration"] for n in line), default=Fraction(0))
+
+
+def settle_keys(readings: List[List[dict]]) -> None:
+    """Replaces a key that only some readings of a page have by the commonest one they all have."""
+    if not readings:
+        return
+    shared = set.intersection(*({m["fifths"] for m in reading} for reading in readings)) - {None}
+    if not shared:
+        return
+    counts = Counter(m["fifths"] for reading in readings for m in reading)
+    commonest = max(shared, key=lambda fifths: counts[fifths])
+    for measure in (m for reading in readings for m in reading):
+        if measure["fifths"] is not None and measure["fifths"] not in shared:
+            measure["fifths"] = commonest
 
 
 def combine_readings(readings: List[List[dict]], bar: Optional[Fraction] = None):
@@ -456,7 +477,9 @@ def build_score(
     for index, page in enumerate(xml_paths):
         paths = page if isinstance(page, (list, tuple)) else [page]
         readings = [read_page(p, index + 1, instrument, notice) for p in paths]
-        merged, disputed = combine_readings([r for r in readings if r], wanted)
+        readings = [r for r in readings if r]
+        settle_keys(readings)
+        merged, disputed = combine_readings(readings, wanted)
         for position, measure in enumerate(merged):
             measure["disputed"] = position in disputed
         measures.extend(merged)

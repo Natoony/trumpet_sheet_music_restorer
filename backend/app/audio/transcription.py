@@ -20,9 +20,10 @@ CREPE_HOP_LENGTH = 160  # 10ms frames
 CREPE_FMIN = 32.70  # C1
 CREPE_FMAX = 2093.00  # C7
 
-# Wide enough for a trumpet or a hummed tune
-PYIN_FMIN = 80.0
-PYIN_FMAX = 1400.0
+# The range of a piano, which covers every instrument in instruments.json
+PYIN_FMIN = 27.5  # A0
+PYIN_FMAX = 4200.0  # C8
+PYIN_RESOLUTION = 0.25  # semitones; enough to name a note, and it halves the work
 
 
 def _check_crepe_available() -> bool:
@@ -161,6 +162,32 @@ def detect_onsets_librosa(audio: np.ndarray, sample_rate: int, threshold: float 
     ]
 
 
+def pitch_changes(time: np.ndarray, frequency: np.ndarray, valid: np.ndarray, hold: int = 5) -> List[float]:
+    """
+    Times where the pitch moves to another note and stays there for `hold` frames.
+    A slurred or bowed note often starts too smoothly to have an onset.
+    """
+    runs = []  # [note, first frame, frames]
+    for index in np.flatnonzero(valid & (frequency > 0)):
+        note = int(round(69 + 12 * np.log2(frequency[index] / 440.0)))
+        if runs and runs[-1][0] == note:
+            runs[-1][2] += 1
+        else:
+            runs.append([note, index, 1])
+    runs = [run for run in runs if run[2] >= hold]
+
+    # Where two notes meet, a pitch between them can be heard for a moment.
+    # shortcut: this also drops the middle of a scale played faster than 0.08 s a note.
+    def passing(before, run, after):
+        return run[2] < 8 and (before[0] < run[0] < after[0] or before[0] > run[0] > after[0])
+
+    runs = [
+        run for i, run in enumerate(runs)
+        if not (0 < i < len(runs) - 1 and passing(runs[i - 1], run, runs[i + 1]))
+    ]
+    return [float(time[run[1]]) for last, run in zip(runs, runs[1:]) if run[0] != last[0]]
+
+
 def segment_notes_from_pitch(
     time: np.ndarray,
     frequency: np.ndarray,
@@ -192,9 +219,15 @@ def segment_notes_from_pitch(
     onset_times = [o.time for o in onsets]
 
     # A note already sounding when the recording starts has no onset of its own.
-    first_sound = float(time[valid][0])
-    if not onset_times or (onset_times[0] - first_sound) * 1000 >= min_duration_ms:
-        onset_times.insert(0, first_sound)
+    # The note starts there, or at a change of pitch, and an onset close by belongs to that same start.
+    near = 0.1
+    starts = [float(time[valid][0]), *pitch_changes(time, frequency, valid)]
+    if onset_times and onset_times[0] <= starts[0]:
+        starts.pop(0)
+    apart = [t for t in onset_times if all(abs(t - s) > near for s in starts)]
+    # The pitch settles a moment after the note begins, so the onset gives the better time.
+    exact = [min((t for t in onset_times if abs(t - s) <= near), key=lambda t: abs(t - s), default=s) for s in starts]
+    onset_times = sorted({*apart, *exact})
 
     # Add end time
     end_time = time[-1]
@@ -377,7 +410,8 @@ async def transcribe_audio_file(
     if engine in ("pyin", "auto") and not segments:
         logger.info("Running pYIN pitch detection")
         frequency, _, confidence = librosa.pyin(
-            audio, sr=sr, fmin=PYIN_FMIN, fmax=PYIN_FMAX, hop_length=CREPE_HOP_LENGTH
+            audio, sr=sr, fmin=PYIN_FMIN, fmax=PYIN_FMAX, resolution=PYIN_RESOLUTION,
+            hop_length=CREPE_HOP_LENGTH
         )
         frequency = np.nan_to_num(frequency)
         time = librosa.times_like(frequency, sr=sr, hop_length=CREPE_HOP_LENGTH)
