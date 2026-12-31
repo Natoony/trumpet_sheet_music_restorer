@@ -250,7 +250,7 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
           <h1 className="sr-only">{settings.title}</h1>
           <Field label="Title" value={title} maxLength={120} onChange={(event) => setTitle(event.target.value)} />
         </div>
-        <button className="btn btn-quiet" onClick={leave}>New recording</button>
+        <button className="btn btn-quiet -ml-3 sm:ml-0" onClick={leave}>New recording</button>
       </div>
       <div className="mt-6 max-w-sm">
         <InstrumentPicker

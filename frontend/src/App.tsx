@@ -36,6 +36,8 @@ function Private({ children }: { children: ReactNode }) {
   return children
 }
 
+const opening = <p className="text-ink-soft">Opening…</p>
+
 function Start() {
   const status = useSession((s) => s.status)
   return status === 'out' ? <Home /> : <Private><Scores /></Private>
@@ -48,8 +50,8 @@ export const router = createBrowserRouter([
     children: [
       { path: '/', element: <Start /> },
       { path: '/scan', element: <Private><Scan /></Private> },
-      { path: '/scores/:id', element: <Private><Suspense><Score /></Suspense></Private> },
-      { path: '/transcribe', element: <Suspense><Transcribe /></Suspense> },
+      { path: '/scores/:id', element: <Private><Suspense fallback={opening}><Score /></Suspense></Private> },
+      { path: '/transcribe', element: <Suspense fallback={opening}><Transcribe /></Suspense> },
       { path: '/account', element: <Private><Account /></Private> },
       { path: '/sign-in', element: <SignIn /> },
       { path: '/sign-up', element: <SignUp /> },

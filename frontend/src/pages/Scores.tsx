@@ -20,7 +20,7 @@ function describe(job: Job) {
 export function Scores() {
   const [search, setSearch] = useState('')
   const wanted = useDeferredValue(search.trim())
-  const { data, error, isPending, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const { data, error, isPending, isFetching, refetch, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['jobs', wanted],
     queryFn: ({ pageParam }) => api<JobPage>('/jobs', { query: { search: wanted, limit: PAGE, offset: pageParam } }),
     initialPageParam: 0,
@@ -31,7 +31,15 @@ export function Scores() {
   })
   const jobs = data?.pages.flatMap((page) => page.items) ?? []
 
-  if (error) return <Notice>{messageOf(error)}</Notice>
+  if (error) {
+    return (
+      <>
+        <h1>Your scores</h1>
+        <div className="mt-6"><Notice>{messageOf(error)}</Notice></div>
+        <button className="btn btn-secondary mt-6" onClick={() => refetch()} disabled={isFetching}>Try again</button>
+      </>
+    )
+  }
   if (isPending) return <p className="text-ink-soft">Opening your scores…</p>
 
   if (!jobs.length && !wanted) {
@@ -66,7 +74,7 @@ export function Scores() {
             <li key={job.id}>
               <Link to={`/scores/${job.id}`} className="group flex items-baseline justify-between gap-6 py-4">
                 <span className="min-w-0">
-                  <span className="block truncate font-serif text-lg font-semibold leading-snug group-hover:text-brass-deep">
+                  <span className="line-clamp-2 break-words font-serif text-lg font-semibold leading-snug group-hover:text-brass-deep">
                     {job.title}
                   </span>
                   <span className={job.status === 'failed' ? 'text-danger-ink' : 'text-ink-soft'}>{describe(job)}</span>
