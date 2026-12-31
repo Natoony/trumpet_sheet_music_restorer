@@ -4,7 +4,7 @@ Sheet music restoration: reads a worn page and engraves it again
 ============================================================================
 Restores torn, cutoff, skewed, or blurry sheet music images/PDFs into a clean,
 print-ready PDF score using multi-stage OpenCV restoration,
-Optical Music Recognition (oemer or Audiveris), music21 score reconstruction,
+Optical Music Recognition (copista, oemer or Audiveris), music21 score reconstruction,
 and MuseScore vector PDF engraving.
 
 Prioritizes restoration & transcription accuracy over execution speed.
@@ -55,7 +55,7 @@ except ImportError:  # older PyMuPDF only has the fitz module name
     import fitz
 import numpy as np
 
-from score_builder import build_score
+from score_builder import build_score, load_musicxml
 
 # Configure clear, informative logging
 logging.basicConfig(
@@ -325,6 +325,55 @@ def mask_torn_paper_edges(img: np.ndarray) -> np.ndarray:
     return result
 
 
+def flatten_staves(img: np.ndarray, strips: int = 48) -> np.ndarray:
+    """
+    Evens out shadows, then levels staves that slope or bend because the paper curls.
+
+    The page is cut into upright strips. How far each strip must move to line its
+    staff lines up with the next one gives the lines' path across the page, and
+    every column is then shifted so that this path is level.
+    """
+    h, w = img.shape[:2]
+    step = w / strips
+    size = max(3, w // 60) | 1
+    paper = cv2.morphologyEx(cv2.GaussianBlur(img, (0, 0), 1), cv2.MORPH_CLOSE, np.ones((size, size), np.uint8))
+    paper = np.maximum(cv2.GaussianBlur(paper, (0, 0), size / 4).astype(np.float32), 1)
+    even = np.minimum(img / paper, 1).astype(np.float32)
+
+    profile = cv2.resize(np.minimum(1 - even, 0.5), (strips, h), interpolation=cv2.INTER_AREA)
+    profile -= cv2.GaussianBlur(profile, (1, 0), sigmaX=1, sigmaY=h / 250)
+    reach = int(step * 0.18) + 1  # follows slopes of up to about 10 degrees
+    match = []
+    for move in range(-reach, reach + 1):
+        both = profile[:, :-1] * np.roll(profile[:, 1:], -move, axis=0)
+        # The page-wide blur decides where a strip has no staff of its own.
+        match.append(cv2.GaussianBlur(both, (0, 0), sigmaX=2, sigmaY=h / 45)
+                     + 0.1 * cv2.GaussianBlur(both, (0, 0), sigmaX=2, sigmaY=h / 6))
+    match = np.stack(match)
+    best = np.clip(match.argmax(0), 1, len(match) - 2)
+    rows, columns = np.indices(best.shape)
+    left, top, right = (match[best + i, rows, columns] for i in (-1, 0, 1))
+    curve = np.minimum(left - 2 * top + right, -1e-12)
+    slope = best - reach + np.clip(0.5 * (left - right) / curve, -0.5, 0.5)
+    slope = cv2.GaussianBlur(slope.astype(np.float32), (1, 0), sigmaX=1, sigmaY=h / 60)
+
+    line = np.arange(h, dtype=np.float32)
+    path = np.empty((h, strips), np.float32)
+    middle = strips // 2
+    path[:, middle] = line
+    for i in range(middle, strips - 1):
+        path[:, i + 1] = path[:, i] + np.interp(path[:, i], line, slope[:, i])
+    for i in range(middle, 0, -1):
+        path[:, i - 1] = path[:, i] - np.interp(path[:, i], line, slope[:, i - 1])
+
+    x = np.arange(w, dtype=np.float32)
+    down = np.repeat(line[:, None], w, axis=1)
+    path = cv2.remap(path, np.tile((x + 0.5) / step - 0.5, (h, 1)), down, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE)
+    return cv2.remap((even * 255).astype(np.uint8), np.tile(x, (h, 1)), path, cv2.INTER_CUBIC,
+                     borderMode=cv2.BORDER_REPLICATE)
+
+
 def restore_blur_and_lighting(img: np.ndarray) -> np.ndarray:
     """
     Multi-stage restoration for blurry, low-contrast, or unevenly lit scans:
@@ -461,12 +510,26 @@ def ensure_oemer_installed() -> List[str]:
     )
 
 
+def copista_python() -> Optional[str]:
+    """Returns the Python that can run copista, or None when it is not set up (see COPISTA.md)."""
+    if importlib.util.find_spec("copisteria") is not None:
+        return sys.executable
+    home = Path(os.environ.get("COPISTA_VENV") or Path(__file__).with_name("copista-venv"))
+    for name in ("Scripts/python.exe", "bin/python"):
+        if (home / name).is_file():
+            return str(home / name)
+    return None
+
+
 def resolve_omr_engine(requested: str, audiveris_bin: str) -> str:
-    """Determines whether to use Audiveris or oemer."""
-    if requested in ("oemer", "audiveris"):
+    """Determines which note reader to use."""
+    if requested in ("copista", "oemer", "audiveris"):
         return requested
 
-    # Auto mode: prefer Audiveris if installed on PATH/custom path, else oemer
+    # Auto mode: the most accurate reader that is set up.
+    if copista_python():
+        logger.info("Auto-selected copista OMR engine.")
+        return "copista"
     if shutil.which(audiveris_bin) or Path(audiveris_bin).exists():
         logger.info("Auto-selected Audiveris OMR engine.")
         return "audiveris"
@@ -542,7 +605,19 @@ def run_omr_on_page(
     page_out = omr_out_dir / img_path.stem
     page_out.mkdir(parents=True, exist_ok=True)
 
-    if engine == "oemer":
+    if engine == "copista":
+        python = copista_python()
+        if python is None:
+            raise RuntimeError("The copista reader is not set up on this computer.")
+        reading = page_out / "copista.musicxml"
+        runner = Path(__file__).with_name("_copista_runner.py")
+        try:
+            subprocess.run([python, "-X", "utf8", str(runner), str(img_path), str(reading)], check=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError("copista could not read this page. The terminal shows its error.") from exc
+        return [reading]
+
+    elif engine == "oemer":
         logger.info(f"Running oemer on {img_path.name} (this can take a few minutes per page)...")
         readings = run_oemer(img_path, page_out)
         if not readings:
@@ -596,6 +671,21 @@ def read_page_with_omr(
     contrast changes help some scans and hurt others.
     """
     omr_dir = work_dir / "omr_output"
+    if engine == "copista":
+        # It was trained on real scans, so it gets a level page without the sharpening.
+        level_dir = work_dir / "level"
+        level_dir.mkdir(exist_ok=True)
+        level = preprocess_page(raw_img_path, level_dir, page_idx, do_deskew, do_torn, False)
+        cv2.imwrite(str(level), flatten_staves(cv2.imread(str(level), cv2.IMREAD_GRAYSCALE)))
+        try:
+            readings = run_omr_on_page(level, omr_dir, "copista", audiveris_bin)
+            if any(note.find("pitch") is not None for note in load_musicxml(readings[0]).iter("note")):
+                return readings
+            logger.warning("  copista found no notes on this page; trying oemer.")
+        except RuntimeError as exc:
+            logger.warning(f"  {exc} Trying oemer.")
+        engine = "oemer"
+
     images = [clean_page]
     if thorough and do_blurry:
         gentle_dir = work_dir / "gentle"
