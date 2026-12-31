@@ -8,7 +8,6 @@ from music21 import (
     clef,
     converter,
     duration,
-    instrument,
     key,
     metadata,
     meter,
@@ -86,7 +85,6 @@ def quantize_offset(
 
 def segments_to_music21(
     transcription: TranscriptionResult,
-    transpose_semitones: int = 0,
     title: Optional[str] = None,
     composer: Optional[str] = None,
     override_key: Optional[str] = None,
@@ -97,7 +95,6 @@ def segments_to_music21(
 
     Args:
         transcription: TranscriptionResult from audio pipeline
-        transpose_semitones: Transposition (e.g., +2 for concert to Bb trumpet)
         title: Score title
         composer: Composer name
         override_key: Force key signature
@@ -114,12 +111,6 @@ def segments_to_music21(
     score.insert(0, md)
 
     part = stream.Part()
-    tpt_inst = instrument.Trumpet()
-    tpt_inst.partName = "B♭ Trumpet"
-    tpt_inst.partAbbreviation = "B♭ Tpt."
-    part.insert(0, tpt_inst)
-    part.insert(0, clef.TrebleClef())
-
     # Determine key and time signature
     if override_key:
         k = key.Key(override_key.replace("b", "-"))
@@ -159,10 +150,9 @@ def segments_to_music21(
 
         # Create note
         if seg.midi_note is not None:
-            midi = seg.midi_note + transpose_semitones
-            midi = max(0, min(127, midi))  # Clamp to MIDI range
-
-            n = note.Note(midi)
+            n = note.Note(seg.midi_note)
+            if active_key.sharps < 0 and n.pitch.accidental:
+                n.pitch = n.pitch.getEnharmonic()  # music21 names black keys as sharps
             dur_ql = (seg.end_time - seg.start_time) * (transcription.estimated_tempo_bpm / 60.0)
             quant_dur, tuplet = quantize_duration(dur_ql, transcription.estimated_tempo_bpm, active_ts.ratioString, grid_res)
 
@@ -175,6 +165,8 @@ def segments_to_music21(
 
             part.insert(current_offset, n)
             current_offset += quant_dur
+
+    part.insert(0, clef.bestClef(part))
 
     # Make measures
     measured = part.makeMeasures()
