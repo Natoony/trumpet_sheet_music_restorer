@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { FileUp, Mic, Play, Square } from 'lucide-react'
-import { Check, Choice, Field } from '../components/Fields'
+import { Check, Choice, Field, Tempo } from '../components/Fields'
 import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { ScoreView } from '../components/ScoreView'
@@ -208,9 +208,13 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
   const play = (what: 'score' | 'recording') => {
     if (playing) stop()
     if (playing === what) return
+    setError('')
     stopPlaying.current =
       what === 'score'
-        ? playScore(events, rhythm, speed, setSelected, stop)
+        ? playScore(events, rhythm, speed, instrument.program, setSelected, (problem) => {
+            stop()
+            if (problem) setError(messageOf(problem))
+          })
         : playRecording(take.recording.buffer, stop)
     setPlaying(what)
   }
@@ -256,7 +260,10 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
         <InstrumentPicker
           label="Show for"
           value={instrument.id}
-          onChange={(id) => setInstrument(instrumentOf(id)!)}
+          onChange={(id) => {
+            stop()
+            setInstrument(instrumentOf(id)!)
+          }}
           hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
         />
       </div>
@@ -306,7 +313,11 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
 
       <h2>How it is written</h2>
       <div className="mt-5 grid gap-5 sm:grid-cols-2">
-        <Tempo bpm={rhythm.bpm} onChange={(bpm) => changeRhythm({ bpm })} />
+        <Tempo
+          bpm={rhythm.bpm}
+          hint="Quarter notes a minute. If every note looks twice too long or too short, halve or double it."
+          onChange={(bpm) => changeRhythm({ bpm })}
+        />
         <Choice label="Key" options={keysFor(instrument)} value={fifths} onChange={(event) => setFifths(Number(event.target.value))} />
         <Choice label="Time signature" options={METERS} value={meter} onChange={(event) => setMeter(event.target.value)} />
         <Choice label="Shortest note" options={SHORTEST} value={rhythm.shortest} onChange={(event) => changeRhythm({ shortest: Number(event.target.value) })} />
@@ -317,31 +328,6 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
         <Check label="Show slurs, dots and loudness" checked={expression} onChange={(event) => setExpression(event.target.checked)} />
       </div>
     </>
-  )
-}
-
-/** Keeps the typed text apart from the tempo, so the rhythm is not rewritten after every digit. */
-function Tempo({ bpm, onChange }: { bpm: number; onChange: (bpm: number) => void }) {
-  const [text, setText] = useState(String(bpm))
-  useEffect(() => setText(String(bpm)), [bpm])
-  const commit = () => {
-    const wanted = Math.round(Number(text))
-    if (wanted >= 30 && wanted <= 300 && wanted !== bpm) onChange(wanted)
-    setText(String(bpm))
-  }
-  return (
-    <Field
-      label="Tempo"
-      hint="Quarter notes a minute. If every note looks twice too long or too short, halve or double it."
-      type="number"
-      inputMode="numeric"
-      min={30}
-      max={300}
-      value={text}
-      onChange={(event) => setText(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => event.key === 'Enter' && commit()}
-    />
   )
 }
 

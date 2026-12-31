@@ -110,6 +110,20 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   await expect(page.getByRole('heading', { name: 'No scores yet' })).toBeVisible()
 })
 
+test('a finished scan plays with the sound of the chosen instrument', async ({ page }) => {
+  await signUp(page)
+  await upload(page, 'Evening Song')
+  await expect(page.getByRole('button', { name: 'Play the score' })).toBeEnabled({ timeout: 20_000 })
+  await chooseInstrument(page, 'Show for', 'alto sax', 'Alto saxophone')
+  const [sound] = await Promise.all([
+    page.waitForResponse(/\/66-.*\.flac$/), // General MIDI's alto saxophone
+    page.getByRole('button', { name: 'Play the score' }).click(),
+  ])
+  expect(sound.ok()).toBe(true)
+  await expect(page.getByText(/^Bar \d+$/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Play the score' })).toBeVisible() // it ends by itself
+})
+
 test('a session survives a reload and ends on sign out', async ({ page }) => {
   const email = await signUp(page)
   await page.reload()
