@@ -160,8 +160,8 @@ def test_notes_out_of_range_are_flagged_and_kept(scan):
 
 
 def test_a_saved_trumpet_part_still_sounds_the_same():
-    """Version 1.0 saved B-flat trumpet parts. This one reads C D F# A in D major."""
-    saved = (Path(__file__).parent / "data" / "trumpet_part_1.0.musicxml").read_bytes()
+    """The first version saved B-flat trumpet parts. This one reads C D F# A in D major."""
+    saved = (Path(__file__).parent / "data" / "saved_trumpet_part.musicxml").read_bytes()
     concert = Part(saved, "concert")
     assert not concert.is_saved_as_is  # its PDF is a trumpet part too, so it needs a new one
     assert read(concert.xml()) == ("Bb4 C5 E5 G4 G4", 0)

@@ -26,5 +26,5 @@ the transpositions with music21.
 Whatever the reader is unsure about, or leaves out, goes through `notice(text, bar)` in `score_builder.py`. It is kept
 inside the saved MusicXML, and the app shows it above the finished score.
 
-Scores saved by version 1.0 are B♭ trumpet parts. They say so in their `<transpose>` element, so `arrange` handles them
+Scores saved by the first version are B♭ trumpet parts. They say so in their `<transpose>` element, so `arrange` handles them
 without changing the database.
