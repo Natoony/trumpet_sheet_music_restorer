@@ -53,8 +53,12 @@ final class AppUITests: XCTestCase {
         find(photo, "the photo library is empty")
         sleep(3) // it cannot be tapped while the library slides in
         photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let add = app.buttons["Add"]
-        if add.waitForExistence(timeout: 5) { add.tap() }
+        // Some versions of iOS show the photo first and ask to confirm it.
+        let confirm = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done', 'Choose', 'Select', 'Use Photo'}")).firstMatch
+        if !page.buttons["Restore this page"].waitForExistence(timeout: 10), confirm.exists {
+            photograph("confirming the photo")
+            confirm.tap()
+        }
         find(page.buttons["Restore this page"], "the photo was not taken over")
         tap(page.staticTexts["Written for"]) // its label, which opens the list
         app.typeText("Bb trump")
@@ -69,7 +73,11 @@ final class AppUITests: XCTestCase {
     }
 
     func testRecord() {
-        tap(page.links["Transcribe a recording"])
+        // A busy build machine can lose the first tap after launch.
+        for _ in 1...3 where !page.buttons["Record"].exists {
+            tap(page.links["Transcribe a recording"])
+            _ = page.buttons["Record"].waitForExistence(timeout: 20)
+        }
         tap(page.buttons["Record"])
         // iOS asks for the app, and then WebKit asks for the page.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -108,7 +116,8 @@ final class AppUITests: XCTestCase {
     private func find(_ element: XCUIElement, _ problem: String) {
         if element.waitForExistence(timeout: 60) { return }
         let seen = app.staticTexts.allElementsBoundByIndex.prefix(40).map(\.label).joined(separator: " / ")
-        XCTFail("\(problem). On the screen: \(seen)")
+        let buttons = app.buttons.allElementsBoundByIndex.prefix(30).map(\.label).joined(separator: " / ")
+        XCTFail("\(problem). Buttons: \(buttons). On the screen: \(seen)")
     }
 
     private func photograph(_ name: String) {
