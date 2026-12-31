@@ -66,7 +66,7 @@ logger = logging.getLogger("sheet_music_restorer")
 
 MAX_PAGES = 30  # reading takes minutes a page
 MAX_PIXELS = 100_000_000  # a page; A3 at 600 DPI is 70 million
-UNREADABLE_PAGE = "This page could not be read. Try a sharper photo with the page lying flat."
+UNREADABLE_PAGE = "The app could not read this page. That can happen even when the photo is clear."
 
 
 # ---------------------------------------------------------------------------
