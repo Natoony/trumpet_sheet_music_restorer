@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { FileUp, Mic, Play, Square } from 'lucide-react'
 import { Check, Choice, Field } from '../components/Fields'
+import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { ScoreView } from '../components/ScoreView'
 import { StaffProgress } from '../components/StaffProgress'
-import { safeFilename, saveFile } from '../lib/platform'
+import { OutOfRange } from '../components/ToCheck'
+import { arrange, CONCERT, instrumentOf, moveKey, noteName, outOfRange, sounds, type Instrument } from '../lib/instruments'
+import { partFilename, saveFile } from '../lib/platform'
 import { decode, listen, playRecording, playScore, record, type Recorder, type Recording } from '../lib/scribe/audio'
 import { editScore, type Edit } from '../lib/scribe/edit'
 import * as Music from '../lib/scribe/score.js'
-import type { HeardNote, ScoreEvent, ScoreSettings } from '../lib/scribe/types'
+import type { HeardNote, ScoreEvent } from '../lib/scribe/types'
 
 interface Rhythm {
   bpm: number
@@ -84,8 +87,8 @@ export default function Transcribe() {
     <div className="max-w-[720px]">
       <h1>Transcribe</h1>
       <p className="mt-3 max-w-prose text-ink-soft">
-        Play one melody, alone, and it is written out for B♭ trumpet. This happens on your device, so the recording is not
-        uploaded.
+        Play or sing one melody, alone, and it is written out at concert pitch. You can then transpose it for any
+        instrument. This happens on your device, so the recording is not uploaded.
       </p>
       {error && <div className="mt-6"><Notice>{error}</Notice></div>}
       {progress !== null ? (
@@ -130,7 +133,12 @@ function Elapsed() {
 }
 
 const KEY_NAMES = ['G♭', 'D♭', 'A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯']
-const KEYS = KEY_NAMES.map((name, index) => [index - 6, `${name} major`] as const)
+/** The twelve keys at concert pitch, named as the instrument reads them. */
+const keysFor = (instrument: Instrument) =>
+  KEY_NAMES.slice(1).map((_, index) => {
+    const concert = index - 5
+    return [concert, `${KEY_NAMES[moveKey(concert, -sounds(instrument)) + 6]} major`] as const
+  })
 const METERS = ['4/4', '3/4', '2/4', '6/8', '2/2'].map((meter) => [meter, meter] as const)
 const SHORTEST = [[24, 'Quarter notes'], [12, 'Eighth notes'], [6, 'Sixteenth notes'], [3, 'Thirty-second notes']] as const
 const SPEEDS = [[1, 'Full speed'], [0.75, 'Three quarters'], [0.5, 'Half speed']] as const
@@ -155,6 +163,7 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
   const [meter, setMeter] = useState(first.meter)
   const [expression, setExpression] = useState(true)
   const [title, setTitle] = useState(take.title)
+  const [instrument, setInstrument] = useState(CONCERT)
   const [selected, setSelected] = useState(-1)
   const [speed, setSpeed] = useState(1)
   const [playing, setPlaying] = useState<'score' | 'recording' | null>(null)
@@ -163,11 +172,13 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
 
   const events = history[history.length - 1]
   const [beats, beatType] = meter.split('/').map(Number)
+  // The score itself stays at concert pitch. This is how the chosen instrument reads it.
+  const part = useMemo(() => arrange(events, fifths, instrument), [events, fifths, instrument])
   const drawing = useMemo(
-    () => ({ bpm: rhythm.bpm, swing: rhythm.swing, fifths, beats, beatType, expression }),
-    [rhythm.bpm, rhythm.swing, fifths, beats, beatType, expression],
+    () => ({ bpm: rhythm.bpm, swing: rhythm.swing, fifths: part.fifths, clef: part.clef, beats, beatType, expression }),
+    [rhythm.bpm, rhythm.swing, part.fifths, part.clef, beats, beatType, expression],
   )
-  const settings: ScoreSettings = { ...drawing, title: title.trim() || 'My recording' }
+  const settings = { ...drawing, instrument, title: title.trim() || 'My recording' }
 
   const stop = useCallback(() => {
     stopPlaying.current()
@@ -209,11 +220,11 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
     try {
       const file =
         kind === 'pdf'
-          ? await (await import('../lib/scribe/pdf')).scorePdf(events, settings)
+          ? await (await import('../lib/scribe/pdf')).scorePdf(part.events, settings)
           : kind === 'musicxml'
-            ? new Blob([Music.toMusicXML(events, settings)], { type: 'application/vnd.recordare.musicxml+xml' })
-            : new Blob([Music.toMidi(events, rhythm.bpm, { swing: rhythm.swing })], { type: 'audio/midi' })
-      await saveFile(file, safeFilename(settings.title, kind))
+            ? new Blob([Music.toMusicXML(part.events, settings)], { type: 'application/vnd.recordare.musicxml+xml' })
+            : new Blob([Music.toMidi(events, rhythm.bpm, { swing: rhythm.swing, program: instrument.program })], { type: 'audio/midi' })
+      await saveFile(file, partFilename(settings.title, instrument, kind))
     } catch (problem) {
       setError(messageOf(problem))
     }
@@ -241,22 +252,34 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
         </div>
         <button className="btn btn-quiet" onClick={leave}>New recording</button>
       </div>
+      <div className="mt-6 max-w-sm">
+        <InstrumentPicker
+          label="Show for"
+          value={instrument.id}
+          onChange={(id) => setInstrument(instrumentOf(id)!)}
+          hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
+        />
+      </div>
       <div className="mt-5 flex flex-wrap gap-3">
         <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!events.length}>Save PDF</button>
         <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!events.length}>Save MusicXML</button>
         <button className="btn btn-secondary" onClick={() => save('mid')} disabled={!events.length}>Save MIDI</button>
       </div>
-      {error && <div className="mt-5"><Notice>{error}</Notice></div>}
+      <div className="mt-5 space-y-5">
+        {error && <Notice>{error}</Notice>}
+        <OutOfRange notes={outOfRange(part.events, part.fifths, instrument, beats, beatType)} instrument={instrument} />
+      </div>
 
       <div className="sheet mt-8 px-3 pb-2 pt-4 sm:px-8 sm:pt-6">
         <div tabIndex={0} role="group" aria-label="Score. Use the left and right arrows to choose a note, and up and down to change it." onKeyDown={onKeyDown}>
-          <ScoreView events={events} settings={drawing} selected={selected} onSelect={setSelected} />
+          <ScoreView events={part.events} settings={drawing} selected={selected} onSelect={setSelected} />
         </div>
       </div>
 
       <NoteBar
-        note={events[selected]}
-        fifths={fifths}
+        note={part.events[selected]}
+        fifths={part.fifths}
+        instrument={instrument}
         canUndo={history.length > 1}
         onEdit={change}
         onUndo={() => {
@@ -284,7 +307,7 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
       <h2>How it is written</h2>
       <div className="mt-5 grid gap-5 sm:grid-cols-2">
         <Tempo bpm={rhythm.bpm} onChange={(bpm) => changeRhythm({ bpm })} />
-        <Choice label="Key, as the trumpet reads it" options={KEYS} value={fifths} onChange={(event) => setFifths(Number(event.target.value))} />
+        <Choice label="Key" options={keysFor(instrument)} value={fifths} onChange={(event) => setFifths(Number(event.target.value))} />
         <Choice label="Time signature" options={METERS} value={meter} onChange={(event) => setMeter(event.target.value)} />
         <Choice label="Shortest note" options={SHORTEST} value={rhythm.shortest} onChange={(event) => changeRhythm({ shortest: Number(event.target.value) })} />
       </div>
@@ -322,7 +345,7 @@ function Tempo({ bpm, onChange }: { bpm: number; onChange: (bpm: number) => void
   )
 }
 
-// Valves for each written note from F sharp 3 up.
+// Valves for each written note from F sharp 3 up. Every instrument marked `valves` shares them.
 const VALVES = [
   '123', '13', '23', '12', '1', '2', '', '123', '13', '23', '12', '1', '2', '', '23', '12', '1', '2', '',
   '12', '1', '2', '', '1', '2', '', '23', '12', '1', '2', '', '12', '1', '2', '',
@@ -344,9 +367,10 @@ const EDITS: [Edit, string, string][] = [
 const describeValves = (valves: string) =>
   valves === '' ? 'no valves' : valves.length === 1 ? `valve ${valves}` : `valves ${valves.split('').join('-')}`
 
-function NoteBar({ note, fifths, canUndo, onEdit, onUndo }: {
+function NoteBar({ note, fifths, instrument, canUndo, onEdit, onUndo }: {
   note?: ScoreEvent
   fifths: number
+  instrument: Instrument
   canUndo: boolean
   onEdit: (edit: Edit) => void
   onUndo: () => void
@@ -354,18 +378,17 @@ function NoteBar({ note, fifths, canUndo, onEdit, onUndo }: {
   if (!note) {
     return (
       <div className="mt-4 flex min-h-[44px] flex-wrap items-center gap-3 text-ink-soft">
-        <p>Tap a note to correct it or see its fingering.</p>
+        <p>Tap a note to correct it{instrument.valves && ' or see its fingering'}.</p>
         {canUndo && <button className="btn btn-quiet" onClick={onUndo}>Undo</button>}
       </div>
     )
   }
-  const { step, alter, octave } = Music.spell(note.midi, fifths)
-  const name = `${'CDEFGAB'[step]}${{ [-1]: '♭', 0: '', 1: '♯' }[alter]}${octave}`
-  const valves = VALVES[note.midi - 54]
-  const fingering = valves === undefined ? 'outside the usual range' : describeValves(valves)
+  const [low, high] = instrument.range
+  const valves = instrument.valves ? VALVES[note.midi - 54] : undefined
+  const about = note.midi < low || note.midi > high ? 'outside the usual range' : valves !== undefined && describeValves(valves)
   return (
     <div className="mt-4">
-      <p aria-live="polite"><span className="text-lg font-semibold">{name}</span>, {fingering}</p>
+      <p aria-live="polite"><span className="text-lg font-semibold">{noteName(note.midi, fifths)}</span>{about && `, ${about}`}</p>
       <div className="mt-2 grid grid-cols-2 gap-2 min-[420px]:flex min-[420px]:flex-wrap">
         {EDITS.map(([edit, label, title]) => (
           <button

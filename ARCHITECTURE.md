@@ -12,9 +12,9 @@
 ## Restoring a page
 
 1. `POST /api/v1/jobs/image` stores the file and makes a job.
-2. The runner straightens and sharpens each page, reads the notes, moves them to B♭ if asked, and has MuseScore draw the PDF.
+2. The runner straightens and sharpens each page, reads the notes, saves them at concert pitch, and has MuseScore draw the PDF.
 3. The app follows progress on a WebSocket. If that drops, it asks every few seconds.
-4. The PDF and MusicXML are fetched through signed links that expire.
+4. `GET /api/v1/jobs/{id}/parts/{instrument}` writes the saved score out for one instrument, as `/xml` or `/pdf`. Nothing is read again, so changing the instrument takes seconds. [More about instruments](docs/instruments.md).
 
 `JOB_RUNNER=inline` runs jobs one at a time inside the API and needs nothing else installed. Jobs cut off by a restart are marked as failed. `JOB_RUNNER=celery` needs Redis and a worker.
 
@@ -22,7 +22,7 @@
 
 All of it is in `frontend/src/lib/scribe` and runs on the device:
 
-`audio.ts` decodes the sound, `engine.js` finds the notes in a web worker, `score.js` works out rhythm, key and spelling, `render.js` draws the staves, `edit.ts` applies corrections and `pdf.ts` lays out the pages.
+`audio.ts` decodes the sound, `engine.js` finds the notes in a web worker, `score.js` works out rhythm, key and spelling, `instruments.ts` writes the notes for the chosen instrument, `render.js` draws the staves, `edit.ts` applies corrections and `pdf.ts` lays out the pages.
 
 The server has its own audio route, which uses librosa's pYIN pitch tracker, or CREPE if you install it. The app does not use it.
 

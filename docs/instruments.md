@@ -11,7 +11,8 @@ imports it. Each entry has:
 | `range` | Lowest and highest note it reads, as MIDI numbers |
 | `program` | General MIDI sound, counted from 1 |
 
-Transpositions, clefs and ranges come from MuseScore's instrument list, with its professional ranges. The tests compare
+Transpositions, clefs and ranges come from MuseScore's instrument list, with its professional ranges. Saxophones stop at F6, the top of its
+amateur range, because the notes above need special technique. The tests compare
 the transpositions with music21.
 
 ## Who does what
@@ -26,5 +27,5 @@ the transpositions with music21.
 Whatever the reader is unsure about, or leaves out, goes through `notice(text, bar)` in `score_builder.py`. It is kept
 inside the saved MusicXML, and the app shows it above the finished score.
 
-Scores saved by version 1.0 are B♭ trumpet parts. They say so in their `<transpose>` element, so `arrange` handles them
+Scores saved by the first version are B♭ trumpet parts. They say so in their `<transpose>` element, so `arrange` handles them
 without changing the database.

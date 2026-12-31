@@ -1,23 +1,31 @@
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { PdfPages } from '../components/PdfPages'
 import { StaffProgress } from '../components/StaffProgress'
+import { OutOfRange, ToCheck, type BarsToCheck } from '../components/ToCheck'
 import { api, ApiError, fetchFile, type JobDetail } from '../lib/api'
-import { safeFilename, saveFile } from '../lib/platform'
+import { CONCERT, instrumentOf, type NoteOutOfRange } from '../lib/instruments'
+import { partFilename, saveFile } from '../lib/platform'
 import { isRunning, useJob } from '../lib/useJob'
+
+interface PartDetail {
+  out_of_range: NoteOutOfRange[]
+  to_check: BarsToCheck[]
+}
 
 const STEPS: Record<string, string> = {
   Starting: 'Getting ready',
   load: 'Opening the file',
   omr: 'Reading the notes',
   page: 'Cleaning up the page',
-  reconstruct: 'Putting the trumpet part together',
+  reconstruct: 'Putting the score together',
   engrave: 'Engraving the new part',
   transcribe: 'Listening for notes',
   musicxml: 'Writing the notes down',
-  rebuild: 'Putting the trumpet part together',
+  rebuild: 'Putting the score together',
   complete: 'Finishing',
 }
 
@@ -103,22 +111,22 @@ function Working({ job }: { job: JobDetail }) {
 }
 
 function Finished({ job }: { job: JobDetail }) {
+  const [params, setParams] = useSearchParams()
+  const instrument = instrumentOf(params.get('for')) ?? CONCERT
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
-  // Links expire after an hour, so the PDF is fetched once and kept while the page is open.
-  const pdf = useQuery({
-    queryKey: ['pdf', job.id],
-    queryFn: () => fetchFile(job.output_pdf_url!),
-    staleTime: Infinity,
-    enabled: !!job.output_pdf_url,
-  })
+  const path = `/jobs/${job.id}/parts/${instrument.id}`
+  const kept = { staleTime: Infinity, placeholderData: keepPreviousData }
+  const pdf = useQuery({ queryKey: ['pdf', path], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
+  const part = useQuery({ queryKey: ['part', path], queryFn: () => api<PartDetail>(path), ...kept })
+  const writing = pdf.isPlaceholderData // the last instrument stays on screen until the new one is ready
 
-  const save = async (kind: 'pdf' | 'xml') => {
+  const save = async (kind: 'pdf' | 'musicxml') => {
     setSaving(kind)
     setError('')
     try {
-      const { url } = await api<{ url: string }>(`/jobs/${job.id}/download/${kind}`)
-      await saveFile(await fetchFile(url), safeFilename(job.title, kind === 'pdf' ? 'pdf' : 'musicxml'))
+      const file = kind === 'pdf' ? pdf.data! : await fetchFile(`${path}/xml`)
+      await saveFile(file, partFilename(job.title, instrument, kind))
     } catch (problem) {
       setError(messageOf(problem))
     }
@@ -128,22 +136,37 @@ function Finished({ job }: { job: JobDetail }) {
   return (
     <>
       <h1>{job.title}</h1>
-      <p className="mt-2 max-w-prose text-ink-soft">
-        Check it against the original before you play from it. To correct a note, open the MusicXML file in MuseScore or
-        another notation program.
-      </p>
+      <div className="mt-6 max-w-sm">
+        <InstrumentPicker
+          label="Show for"
+          value={instrument.id}
+          onChange={(id) => setParams(id === CONCERT.id ? {} : { for: id }, { replace: true })}
+          hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
+        />
+      </div>
       <div className="mt-6 flex flex-wrap gap-3">
-        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving}>
+        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving || writing || !pdf.data}>
           {saving === 'pdf' ? 'Saving…' : 'Save PDF'}
         </button>
-        <button className="btn btn-secondary" onClick={() => save('xml')} disabled={!!saving}>
-          {saving === 'xml' ? 'Saving…' : 'Save MusicXML'}
+        <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!!saving}>
+          {saving === 'musicxml' ? 'Saving…' : 'Save MusicXML'}
         </button>
         <Delete job={job} />
       </div>
-      {(error || pdf.error) && <div className="mt-5"><Notice>{error || messageOf(pdf.error)}</Notice></div>}
-      <div className="mt-8">
-        {pdf.data ? <PdfPages file={pdf.data} title={job.title} /> : !pdf.error && <p className="text-ink-soft">Opening the PDF…</p>}
+      <p className="mt-6 max-w-prose text-ink-soft">
+        Check it against the original before you play from it. To correct a note, open the MusicXML file in MuseScore or
+        another notation program.
+      </p>
+      <div className="mt-6 space-y-5">
+        {(error || pdf.error) && <Notice>{error || messageOf(pdf.error)}</Notice>}
+        {part.data && !part.isPlaceholderData && <OutOfRange notes={part.data.out_of_range} instrument={instrument} />}
+        {part.data && <ToCheck items={part.data.to_check} />}
+      </div>
+      <p className="mt-6 min-h-[1.6em] text-ink-soft" role="status">
+        {(writing || pdf.isPending) && !pdf.error && `Writing it out for ${instrument.name}…`}
+      </p>
+      <div className={`mt-2 transition-opacity ${writing ? 'opacity-40' : ''}`} aria-busy={writing}>
+        {pdf.data && !pdf.error && <PdfPages file={pdf.data} title={job.title} />}
       </div>
     </>
   )

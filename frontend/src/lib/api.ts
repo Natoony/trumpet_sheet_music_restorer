@@ -32,8 +32,6 @@ export interface Job {
 
 export interface JobDetail extends Job {
   logs: string[]
-  output_pdf_url: string | null
-  output_xml_url: string | null
 }
 
 export interface JobPage {
@@ -81,7 +79,7 @@ function errorText(detail: unknown, status: number): string {
 
 const authHeader = (token: string): Record<string, string> => ({ Authorization: `Bearer ${token}` })
 
-export async function api<T>(path: string, options: Options = {}): Promise<T> {
+async function request(path: string, options: Options): Promise<Response> {
   const { method = 'GET', json, body, query = {} } = options
   const params = Object.entries(query).filter(([, value]) => value !== undefined && value !== '')
   const search = params.length ? `?${new URLSearchParams(params.map(([k, v]) => [k, String(v)]))}` : ''
@@ -95,13 +93,16 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
       },
     })
   try {
-    return await (await attempt()).json()
+    return await attempt()
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401 || !accessToken) throw error
     await refreshSession()
-    return (await attempt()).json()
+    return attempt()
   }
 }
+
+export const api = async <T>(path: string, options: Options = {}): Promise<T> => (await request(path, options)).json()
+export const fetchFile = async (path: string) => (await request(path, {})).blob()
 
 async function keep(response: Response) {
   const token: Token = await response.json()
@@ -136,7 +137,7 @@ let refreshing: Promise<void> | null = null
 /** A refresh token works once, so callers share one request and browser tabs take turns. */
 export function refreshSession(): Promise<void> {
   const run = async () => {
-    if (navigator.locks) await navigator.locks.request('trumpet-refresh', refresh)
+    if (navigator.locks) await navigator.locks.request('session-refresh', refresh)
     else await refresh()
   }
   refreshing ??= run().finally(() => {
@@ -159,9 +160,6 @@ export async function forgetSession() {
   accessToken = null
   if (isNative) await nativeSession.clear()
 }
-
-/** Signed file links carry their own permission, so they are fetched without the session. */
-export const fetchFile = async (url: string) => (await send(url, {})).blob()
 
 /**
  * Follows a job over a WebSocket. `onUpdate` gets every change and `onClose` runs once,

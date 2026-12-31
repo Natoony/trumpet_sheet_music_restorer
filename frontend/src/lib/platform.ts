@@ -3,6 +3,7 @@ import { KeychainAccess, SecureStorage } from '@aparajita/capacitor-secure-stora
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
+import type { Instrument } from './instruments'
 
 export const isNative = Capacitor.isNativePlatform()
 
@@ -27,6 +28,9 @@ export const nativeSession = {
 
 export const safeFilename = (title: string, extension: string) =>
   `${title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 100) || 'Score'}.${extension}`
+
+export const partFilename = (title: string, instrument: Instrument, extension: string) =>
+  safeFilename(`${title} - ${instrument.name.replace('♭', 'b')}`, extension)
 
 const toBase64 = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {

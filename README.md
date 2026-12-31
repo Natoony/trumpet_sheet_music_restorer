@@ -1,6 +1,6 @@
-# Trumpet Sheet Music Restorer
+# Sheet Music Restorer
 
-Photograph a worn page, or record a tune, and get back a clean B♭ trumpet part as a PDF and as MusicXML. It runs in a web browser, and the same code builds an iPhone and iPad app.
+Photograph a worn page, or record a tune, and get back a clean part as a PDF and as MusicXML. Scores are shown at concert pitch, and you can transpose them for 67 instruments. It runs in a web browser, and the same code builds an iPhone and iPad app.
 
 ![A transcribed tune in the app](docs/transcribe.png)
 
@@ -14,7 +14,9 @@ Photograph a worn page, or record a tune, and get back a clean B♭ trumpet part
 | Account | Needed | Not needed |
 | Time | Several minutes a page | Seconds |
 
-**Check the result before you play it.** Printed music with one part on each staff works best. Handwriting is usually misread, and a recording must be one melody at a time.
+**Written for** is the instrument a page was printed for. The app asks, because the notes alone do not show it. **Show for** is the instrument you want to play it on, and you can change it at any time. For example, a C on a B♭ trumpet page is a B♭ at concert pitch and a G on alto saxophone.
+
+**Check the result before you play it.** Printed music with one part on each staff works best. Handwriting is usually misread, and a recording must be one melody at a time. Only one line of notes is kept, so chords and piano left hands are left out.
 
 ## Run it on your computer
 
@@ -89,6 +91,7 @@ The browser tests start their own server with an empty database. Set `PYTHON` to
 | `frontend/ios` | The Xcode project |
 | `backend/app` | Accounts, uploads and jobs |
 | `restore_score.py`, `score_builder.py` | Cleaning, reading and rebuilding a page. Also works from the command line |
+| `instruments.json`, `instruments.py` | The instruments, and [how music moves between them](docs/instruments.md) |
 | `app.py` | An older Streamlit screen for the same scanner |
 
 More: [how it fits together](ARCHITECTURE.md), [the design](DESIGN.md), [Python versions](PYTHON_VERSION_REQUIREMENTS.md).

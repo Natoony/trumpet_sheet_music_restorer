@@ -1,14 +1,15 @@
 # Frontend Dockerfile - Multi-stage build
 FROM node:24-alpine AS builder
 
-WORKDIR /app
+WORKDIR /app/frontend
 
 # Copy package files
-COPY package*.json ./
+COPY frontend/package*.json ./
 RUN npm ci
 
 # Copy source code
-COPY . .
+COPY instruments.json ../
+COPY frontend/ .
 
 # Build the application
 RUN npm run build
@@ -17,10 +18,10 @@ RUN npm run build
 FROM nginx:alpine AS production
 
 # Copy built assets
-COPY --from=builder /app/dist /usr/share/nginx/html
+COPY --from=builder /app/frontend/dist /usr/share/nginx/html
 
 # Copy nginx config
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 80
 

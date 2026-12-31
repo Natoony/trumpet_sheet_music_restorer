@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { CONCERT } from '../instruments'
 import { editScore } from './edit'
 import { Engine } from './engine.js'
 import { paginate } from './pdf'
@@ -32,14 +33,14 @@ function tones(pitches: number[], seconds: number) {
 }
 
 describe('transcribing', () => {
-  it('writes a scale for B flat trumpet', () => {
+  it('writes a scale at the pitch it was played', () => {
     const { notes } = Engine.transcribe(tones([58, 60, 62, 63, 65, 67, 69, 70], 0.5))
     const bpm = Music.estimateTempo(notes)
     const events: ScoreEvent[] = Music.quantize(notes, bpm)
     expect(bpm).toBe(120)
-    expect(events.map((e) => e.midi)).toEqual([60, 62, 64, 65, 67, 69, 71, 72])
+    expect(events.map((e) => e.midi)).toEqual([58, 60, 62, 63, 65, 67, 69, 70])
     expect(events.map((e) => e.len)).toEqual(Array(8).fill(24))
-    expect(Music.detectKey(events)).toBe(0)
+    expect(Music.detectKey(events)).toBe(-2)
   })
 
   it('finds nothing in silence', () => {
@@ -64,6 +65,13 @@ describe('drawing', () => {
     expect(height).toBeGreaterThanOrEqual(systems[systems.length - 1].bottom)
   })
 
+  it('puts the same note on another line in each clef', () => {
+    const middleC = line([60, 96])
+    const heads = (['treble', 'alto', 'bass'] as const).map((clef) => render(middleC, { ...SETTINGS, fifths: -3, clef }))
+    expect(new Set(heads).size).toBe(3)
+    heads.forEach((markup) => expect(markup).not.toMatch(/NaN|undefined/))
+  })
+
   it('draws an empty score', () => {
     expect(render([], SETTINGS)).toContain('<svg')
   })
@@ -77,7 +85,7 @@ describe('drawing', () => {
 
 describe('MusicXML', () => {
   it('closes triplets and is well formed', () => {
-    const xml = Music.toMusicXML(line([62, 8], [64, 8], [66, 8], [67, 72]), { title: 'A & B', bpm: 90 })
+    const xml = Music.toMusicXML(line([62, 8], [64, 8], [66, 8], [67, 72]), { instrument: CONCERT, title: 'A & B', bpm: 90 })
     const doc = new DOMParser().parseFromString(xml, 'application/xml')
     expect(doc.querySelector('parsererror')).toBeNull()
     expect([...doc.querySelectorAll('tuplet')].map((t) => t.getAttribute('type'))).toEqual(['start', 'stop'])
@@ -88,9 +96,9 @@ describe('MusicXML', () => {
 describe('editing', () => {
   const tune = line([60, 24], [62, 24], [64, 24])
 
-  it('moves a note within the trumpet range', () => {
+  it('moves a note, and stops at the end of a keyboard', () => {
     expect(editScore(tune, 1, 'up')[1].midi).toBe(63)
-    expect(editScore(line([54, 24]), 0, 'down')[0].midi).toBe(54)
+    expect(editScore(line([21, 24]), 0, 'down')[0].midi).toBe(21)
   })
 
   it('makes a note longer by taking time from the next one', () => {

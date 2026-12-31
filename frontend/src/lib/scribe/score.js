@@ -1,9 +1,9 @@
 /* Notes in seconds -> rhythm, key, bars, MusicXML and MIDI.
    Time is counted in ticks, 24 to a quarter note: that holds 32nds (3) and triplets (8 or 4).
-   "Events" use WRITTEN trumpet pitch (a B-flat trumpet sounds two semitones lower). */
+   Pitches are whatever the caller works in: "events" from quantize are at concert pitch. */
 'use strict';
 
-const TRANSPOSE = 2, Q = 24;
+const Q = 24;
 const COMMON = [[1 / 8, 0.45], [1 / 6, 0.4], [0.25, 0.22], [1 / 3, 0.22], [0.5, 0.05], [2 / 3, 0.2], [0.75, 0.3], [1, 0],
   [1.5, 0.12], [2, 0.05], [3, 0.15], [4, 0.15], [6, 0.35], [8, 0.35]];
 
@@ -144,7 +144,7 @@ function quantize(notes, bpm, { shortest = 3, triplets = true, swing = false } =
       len = Math.max(Math.round(sounded / unit), 1) * unit;
     }
     const slur = !!(n.legato && next && len === slot && next.midi !== n.midi);
-    return { midi: n.midi + TRANSPOSE, pos, len, staccato, slur, dyn: loud[i] };
+    return { midi: n.midi, pos, len, staccato, slur, dyn: loud[i] };
   });
 }
 
@@ -341,19 +341,26 @@ function layoutBars(events, beats = 4, beatType = 4) {
 
 const escapeXml = s => String(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 
-function toMusicXML(events, { title = 'Transcription', bpm = 100, fifths = 0, beats = 4, beatType = 4, swing = false, expression = true } = {}) {
+const CLEFS = { treble: ['G', 2], bass: ['F', 4], alto: ['C', 3], tenor: ['C', 4] };
+
+/* The events are as the instrument reads them, and <transpose> says how they sound. */
+function toMusicXML(events, { instrument, clef = 'treble', title = 'Transcription', bpm = 100, fifths = 0, beats = 4, beatType = 4, swing = false, expression = true }) {
+  const [sign, line] = CLEFS[clef];
+  const { diatonic, chromatic, octave } = instrument;
+  const transpose = !chromatic && !octave ? '' :
+    `<transpose><diatonic>${diatonic}</diatonic><chromatic>${chromatic}</chromatic>${octave ? `<octave-change>${octave}</octave-change>` : ''}</transpose>`;
   const { bars } = layoutBars(events, beats, beatType);
   const out = ['<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
     '<score-partwise version="3.1">', `<work><work-title>${escapeXml(title)}</work-title></work>`,
-    '<part-list><score-part id="P1"><part-name>B♭ Trumpet</part-name><score-instrument id="P1-I1"><instrument-name>B♭ Trumpet</instrument-name></score-instrument>',
-    '<midi-instrument id="P1-I1"><midi-program>57</midi-program></midi-instrument></score-part></part-list>', '<part id="P1">'];
+    `<part-list><score-part id="P1"><part-name>${instrument.name}</part-name><score-instrument id="P1-I1"><instrument-name>${instrument.name}</instrument-name></score-instrument>`,
+    `<midi-instrument id="P1-I1"><midi-program>${instrument.program}</midi-program></midi-instrument></score-part></part-list>`, '<part id="P1">'];
   let slurOpen = false;
   bars.forEach((bar, i) => {
     out.push(`<measure number="${i + 1}">`);
     if (i === 0) {
       out.push(`<attributes><divisions>${Q}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`,
-        '<clef><sign>G</sign><line>2</line></clef><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>',
+        `<clef><sign>${sign}</sign><line>${line}</line></clef>${transpose}</attributes>`,
         `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`);
       if (swing) out.push('<direction placement="above"><direction-type><words>Swing</words></direction-type></direction>');
     }
@@ -375,7 +382,7 @@ function toMusicXML(events, { title = 'Transcription', bpm = 100, fifths = 0, be
         const key = p.step + ':' + p.octave;
         const current = key in shown ? shown[key] : keyAlter(p.step, fifths);
         if (p.alter !== current && !n.tieStop) x += `<accidental>${{ '-1': 'flat', 0: 'natural', 1: 'sharp' }[p.alter]}</accidental>`;
-        shown[key] = p.alter;
+        if (!n.tieStop) shown[key] = p.alter;
       }
       if (n.tuplet !== null) x += '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
       let marks = (n.tieStop ? '<tied type="stop"/>' : '') + (n.tieStart ? '<tied type="start"/>' : '');
@@ -406,20 +413,21 @@ function heard(tick, swing) {
   return b + (f <= 0.5 ? f * 4 / 3 : 2 / 3 + (f - 0.5) * 2 / 3);
 }
 
-function toMidi(events, bpm, { swing = false } = {}) {
+/* Takes events at concert pitch, whatever the instrument reads. */
+function toMidi(events, bpm, { swing = false, program = 1 } = {}) {
   const PPQ = 480, msgs = [];
   const volume = { p: 55, mp: 72, mf: 90, f: 108, ff: 124 };
   let velocity = 90;
   for (const e of events) {
     velocity = volume[e.dyn] || velocity;
     const on = Math.round(heard(e.pos, swing) * PPQ), off = Math.round(heard(e.pos + e.len, swing) * PPQ);
-    msgs.push([on, 1, [0x90, e.midi - TRANSPOSE, velocity]]);
-    msgs.push([e.staccato ? on + Math.round((off - on) / 2) : off, 0, [0x80, e.midi - TRANSPOSE, 0]]);
+    msgs.push([on, 1, [0x90, e.midi, velocity]]);
+    msgs.push([e.staccato ? on + Math.round((off - on) / 2) : off, 0, [0x80, e.midi, 0]]);
   }
   msgs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const vlq = v => { const b = [v & 127]; while ((v >>= 7)) b.unshift((v & 127) | 128); return b; };
   const us = Math.round(60e6 / bpm);
-  const track = [0, 0xff, 0x51, 3, us >> 16 & 255, us >> 8 & 255, us & 255, 0, 0xc0, 56];
+  const track = [0, 0xff, 0x51, 3, us >> 16 & 255, us >> 8 & 255, us & 255, 0, 0xc0, program - 1];
   let last = 0;
   for (const [t, , m] of msgs) { track.push(...vlq(t - last), ...m); last = t; }
   track.push(0, 0xff, 0x2f, 0);
@@ -428,4 +436,4 @@ function toMidi(events, bpm, { swing = false } = {}) {
     77, 84, 114, 107, n >>> 24, n >> 16 & 255, n >> 8 & 255, n & 255, ...track]);
 }
 
-export { TRANSPOSE, Q, estimateTempo, detectSwing, quantize, detectMeter, detectKey, spell, keyAlter, layoutBars, toMusicXML, toMidi, heard };
+export { Q, estimateTempo, detectSwing, quantize, detectMeter, detectKey, spell, keyAlter, layoutBars, toMusicXML, toMidi, heard };

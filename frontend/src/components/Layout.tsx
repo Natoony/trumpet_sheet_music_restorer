@@ -32,7 +32,7 @@ export function Layout() {
       <header className="border-b border-line pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex min-h-[60px] max-w-[960px] items-center justify-between gap-4 px-4 sm:px-6">
           <Link to="/" className="inline-flex min-h-[44px] items-center font-serif text-lg font-semibold tracking-tight">
-            Trumpet Restorer
+            Sheet Music Restorer
           </Link>
           {signedOut ? (
             <nav aria-label="Main" className="flex items-center gap-5">

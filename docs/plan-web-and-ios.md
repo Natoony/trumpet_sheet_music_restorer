@@ -1,6 +1,6 @@
 # Plan: one app for the browser and iOS
 
-**Goal:** a trumpet player can sign in, scan a page or a recording, and save a clean B♭ part, in a browser or on an iPhone.
+**Goal:** a player can sign in, scan a page or a recording, and save a clean part for their instrument, in a browser or on an iPhone.
 
 **Shape:** the React app in `frontend/` is the only client. Capacitor wraps the same build for iOS. The FastAPI server does the slow work: reading notes from a page and engraving the PDF. Transcribe runs on the device and needs no server.
 

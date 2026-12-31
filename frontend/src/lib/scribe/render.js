@@ -6,10 +6,19 @@ import * as Score from './score.js';
 const SP = 10, K = SP / 250;
 const PAD = 12, STEM = 3.5 * SP;
 
+/* For each clef: its symbol and the line it sits on, the note on the bottom line (steps above C0),
+   and where the sharps and flats of a key go. Positions count up from the bottom line. */
+const CLEFS = {
+  treble: { symbol: 'gClef', at: 2, bottom: 30, sharps: [8, 5, 9, 6, 3, 7, 4], flats: [4, 7, 3, 6, 2, 5, 1] },
+  bass: { symbol: 'fClef', at: 6, bottom: 18, sharps: [6, 3, 7, 4, 1, 5, 2], flats: [2, 5, 1, 4, 0, 3, -1] },
+  alto: { symbol: 'cClef', at: 4, bottom: 24, sharps: [7, 4, 8, 5, 2, 6, 3], flats: [3, 6, 2, 5, 1, 4, 0] },
+  tenor: { symbol: 'cClef', at: 6, bottom: 22, sharps: [2, 6, 3, 7, 4, 8, 5], flats: [5, 8, 4, 7, 3, 6, 2] },
+};
+
 /* The whole score as one <svg>. */
 export function render(events, opts) {
   const { width, height, systems, bars } = layoutScore(events, opts);
-  return svg(width, height, systems.map(s => s.markup).join(''), `Trumpet score, ${bars} bars`);
+  return svg(width, height, systems.map(s => s.markup).join(''), `Score, ${bars} bars`);
 }
 
 export const svg = (width, height, markup, label) =>
@@ -17,7 +26,8 @@ export const svg = (width, height, markup, label) =>
 
 /* Places everything and returns one piece of markup per line of music, so a page break can fall between them. */
 export function layoutScore(events, opts) {
-  const { fifths = 0, beats = 4, beatType = 4, bpm = 100, width = 700, selected = -1, swing = false, expression = true } = opts;
+  const { fifths = 0, beats = 4, beatType = 4, bpm = 100, width = 700, selected = -1, swing = false, expression = true, clef = 'treble' } = opts;
+  const { symbol, at: clefLine, bottom, sharps, flats } = CLEFS[clef];
   const G = GLYPHS;
   const { bars, beat, barLen } = Score.layoutBars(events, beats, beatType);
   let out = [];
@@ -27,7 +37,7 @@ export function layoutScore(events, opts) {
     out.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="currentColor" stroke-width="${w}"/>`);
   const gw = name => G[name].w * K;
 
-  const place = n => { const p = Score.spell(n.midi, fifths); return { ...p, pos: p.octave * 7 + p.step - 30 }; };
+  const place = n => { const p = Score.spell(n.midi, fifths); return { ...p, pos: p.octave * 7 + p.step - bottom }; };
 
   const prepared = bars.map(bar => {
     const shown = {};
@@ -39,7 +49,7 @@ export function layoutScore(events, opts) {
         const key = p.step + ':' + p.octave;
         const current = key in shown ? shown[key] : Score.keyAlter(p.step, fifths);
         if (p.alter !== current && !n.tieStop) item.acc = { '-1': 'flat', 0: 'natural', 1: 'sharp' }[p.alter];
-        shown[key] = p.alter;
+        if (!n.tieStop) shown[key] = p.alter;
       }
       item.left = item.acc ? 1.4 * SP : 0;
       item.space = item.fullBar ? 7 * SP : item.left + SP * Math.max(1.9, 2.3 + 1.25 * Math.log2(n.len / 6)) + (n.dots ? 0.5 * SP : 0);
@@ -108,9 +118,9 @@ export function layoutScore(events, opts) {
       out.push(`<text x="${PAD}" y="${staffTop - 1.6 * SP}" font-size="12">${system[0].number}</text>`);
     }
 
-    glyph('gClef', PAD + 0.4 * SP, Y(2));
+    glyph(symbol, PAD + 0.4 * SP, Y(clefLine));
     let x = PAD + 4 * SP;
-    const keyPos = fifths > 0 ? [8, 5, 9, 6, 3, 7, 4] : [4, 7, 3, 6, 2, 5, 1];
+    const keyPos = fifths > 0 ? sharps : flats;
     for (let k = 0; k < Math.abs(fifths); k++) { glyph(fifths > 0 ? 'sharp' : 'flat', x, Y(keyPos[k])); x += 1.1 * SP; }
     if (s === 0) {
       for (const [value, pos] of [[beats, 6], [beatType, 2]]) {
