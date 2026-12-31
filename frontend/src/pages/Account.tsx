@@ -57,6 +57,10 @@ export function Account() {
       )}
 
       <p className="mt-10 text-[0.9375rem] text-ink-soft">Instrument sounds: FluidR3 by Frank Wen, under the MIT licence.</p>
+      <p className="mt-3 text-[0.9375rem] text-ink-soft">
+        This product includes software developed by KobiMusic:{' '}
+        <a className="link" href="https://github.com/kobimusic/copisteria" target="_blank" rel="noreferrer">copisteria</a>, under the Apache License 2.0.
+      </p>
     </div>
   )
 }
