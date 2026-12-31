@@ -63,7 +63,13 @@ final class AppUITests: XCTestCase {
         tap(page.staticTexts["Written for"]) // its label, which opens the list
         app.typeText("Bb trump")
         photograph("choosing an instrument")
-        tap(page.descendants(matching: .any)["B♭ trumpet"].firstMatch)
+        let trumpet = page.descendants(matching: .any)["B♭ trumpet"].firstMatch
+        find(trumpet, "the instrument was not found")
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            XCTAssertLessThanOrEqual(trumpet.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
+        }
+        trumpet.tap()
         photograph("photo chosen")
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
