@@ -61,11 +61,18 @@ final class AppUITests: XCTestCase {
         }
         find(page.buttons["Restore this page"], "the photo was not taken over")
         tap(page.staticTexts["Written for"]) // its label, which opens the list
+        let keyboard = app.keyboards.firstMatch
+        let flute = page.descendants(matching: .any)["Flute"].firstMatch
+        find(flute, "the instrument list did not open")
+        if keyboard.waitForExistence(timeout: 10) {
+            sleep(2) // it slides in
+            photograph("instrument list")
+            XCTAssertLessThanOrEqual(flute.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
+        }
         app.typeText("Bb trump")
         photograph("choosing an instrument")
         let trumpet = page.descendants(matching: .any)["B♭ trumpet"].firstMatch
         find(trumpet, "the instrument was not found")
-        let keyboard = app.keyboards.firstMatch
         if keyboard.exists {
             XCTAssertLessThanOrEqual(trumpet.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
         }
