@@ -1,23 +1,23 @@
 """Misuse and bad timing: what must not leak, get stuck or be left behind."""
 
 import asyncio
-import sqlite3
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException, Response
-from sqlalchemy import delete, event, inspect, select
+from sqlalchemy import delete, event, insert, inspect, select, update
+from sqlalchemy.exc import OperationalError
 
 from app.api.v1 import auth
 from app.config import Settings, settings
 from app.database import engine, worker_session
-from app.models.user import User
+from app.models.job import Job, JobStatus
+from app.models.user import APIKey, User
 from app.utils import storage as storage_module
 from app.utils.storage import get_storage
 from app.workers import runner
-from tests.conftest import PASSWORD
+from tests.conftest import PASSWORD, other_connection
 from tests.test_web_flow import SCORE
-
-DB_FILE = settings.DATABASE_URL.split("///")[1]
 
 
 def uploads():
@@ -47,11 +47,8 @@ def test_email_case_does_not_matter(client):
 
 def test_two_sign_ups_at_once_give_one_account(client, monkeypatch):
     def slow_hash(password):
-        with sqlite3.connect(DB_FILE) as db:
-            db.execute(
-                "INSERT INTO users (email, hashed_password, tier, is_active, is_verified)"
-                " VALUES ('twice@example.com', 'x', 'FREE', 1, 0)"
-            )
+        with other_connection.begin() as db:
+            db.execute(insert(User).values(email="twice@example.com", hashed_password="x"))
         return "x"
 
     monkeypatch.setattr(auth, "hash_password", slow_hash)
@@ -160,7 +157,7 @@ def test_an_upload_that_outlives_its_account_is_not_kept(client, sign_in, upload
 
     headers, before = sign_in("gone@example.com"), uploads()
     monkeypatch.setattr(jobs, "save_upload_file", slow_save)
-    with pytest.raises(Exception, match="FOREIGN KEY"):
+    with pytest.raises(Exception, match="(?i)foreign key"):
         upload(headers)
     assert uploads() == before
 
@@ -172,9 +169,8 @@ def test_nothing_can_be_added_while_an_account_is_deleted(client, held, monkeypa
     remove = users.remove_job
 
     async def upload_meanwhile(job, db):
-        with pytest.raises(sqlite3.OperationalError, match="locked"):
-            with sqlite3.connect(DB_FILE, timeout=0) as other:
-                other.execute("UPDATE jobs SET progress = 1")
+        with pytest.raises(OperationalError, match="lock"), other_connection.begin() as other:
+            other.execute(insert(APIKey).values(user_id=job.user_id, name="late", key_hash="x", key_prefix="x"))
         return await remove(job, db)
 
     monkeypatch.setattr(users, "remove_job", upload_meanwhile)
@@ -202,8 +198,8 @@ def test_a_cancelled_job_that_then_fails_stays_cancelled(client, held, monkeypat
     headers, job_id = held("both@example.com")
 
     async def cancelled_then_broken(**kwargs):
-        with sqlite3.connect(DB_FILE) as db:
-            db.execute("UPDATE jobs SET status = 'CANCELLED' WHERE id = ?", (job_id.replace("-", ""),))
+        with other_connection.begin() as db:
+            db.execute(update(Job).where(Job.id == UUID(job_id)).values(status=JobStatus.CANCELLED))
         raise RuntimeError("No staff lines found")
 
     monkeypatch.setattr(runner, "load_pipeline", lambda job_type: cancelled_then_broken)
@@ -223,11 +219,9 @@ def test_waiting_requests_do_not_hold_database_connections(client, held, monkeyp
         client.portal.call(asyncio.sleep, 0.2)
         while_watching = len(in_use)
     asyncio.run(get_storage().put(f"outputs/{job_id}/score.musicxml", SCORE, ""))
-    with sqlite3.connect(DB_FILE) as db:
-        db.execute(
-            "UPDATE jobs SET output_xml_storage_key = ? WHERE id = ?",
-            (f"outputs/{job_id}/score.musicxml", job_id.replace("-", "")),
-        )
+    with other_connection.begin() as db:
+        key = f"outputs/{job_id}/score.musicxml"
+        db.execute(update(Job).where(Job.id == UUID(job_id)).values(output_xml_storage_key=key))
     held_open = []
     monkeypatch.setattr("app.api.v1.jobs.engrave", lambda xml: held_open.append(len(in_use)) or b"%PDF")
     assert client.get(f"/api/v1/jobs/{job_id}/parts/trumpet/pdf", headers=headers).status_code == 200
