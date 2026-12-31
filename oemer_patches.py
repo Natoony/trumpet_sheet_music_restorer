@@ -3,7 +3,11 @@ Repairs for recognition faults in oemer, applied by _oemer_runner.py.
 Each was found by running oemer on pages whose correct notes were known.
 """
 
+import enum
+
 import numpy as np
+
+BLANK_CONTRAST = 40  # of 255; the faintest ink on a cleaned page differs more from the paper
 
 
 def classify_rest(height: float, width: float, model_name: str):
@@ -46,6 +50,60 @@ def classify_accidental(mask: np.ndarray):
     return "flat" if bottom_left else "natural"
 
 
+class CClef(enum.Enum):
+    """The clefs oemer does not know. The value is the staff line they mark as middle C."""
+    ALTO = 3
+    TENOR = 4
+
+
+# Steps from the note oemer would read in treble clef to the note in this clef.
+C_CLEF_STEPS = {CClef.ALTO: -6, CClef.TENOR: -8}
+
+
+def classify_clef(mask: np.ndarray):
+    """
+    Names a clef "treble", "bass" or "c" from its shape, or None when unsure.
+
+    oemer calls a C clef one of the other two. Only a C clef is its own mirror
+    image from top to bottom, and only a treble clef is tall and narrow.
+    """
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    glyph = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1] > 0
+    height, width = glyph.shape
+    if height > 2.1 * width:
+        return "treble"
+    flipped = glyph[::-1]
+    alike = (glyph & flipped).sum() / (glyph | flipped).sum()
+    if alike > 0.6:
+        return "c"
+    return "bass" if alike < 0.45 and height < 1.6 * width else None
+
+
+def joined_rows(ink: np.ndarray, rows) -> set:
+    """
+    Finds the staves that are played together with the one above, as in piano music.
+
+    rows holds, for each staff from the top, the (left, right, top, bottom) of its
+    pieces across the page. Barlines run on between staves that belong together.
+    """
+    joined = set()
+    for index in range(1, len(rows)):
+        crossings = 0
+        for (left, right, _, upper), (_, _, lower, _) in zip(rows[index - 1], rows[index]):
+            gap = ink[int(upper) + 2:int(lower) - 2, int(left):int(right)]
+            if gap.shape[0] < 5 or gap.shape[1] < 5:
+                continue
+            # A barline may lean a little, so its neighbours count too.
+            wide = gap | np.roll(gap, 1, axis=1) | np.roll(gap, -1, axis=1)
+            wide |= np.roll(wide, 2, axis=1) | np.roll(wide, -2, axis=1)
+            crossings += len(_runs((wide.mean(axis=0) > 0.95)))
+        if crossings >= 2:
+            joined.add(index)
+    return joined
+
+
 def is_stem(barline_box, note_boxes, unit: float) -> bool:
     """A tall stroke touching a notehead at one end is a stem, not a barline."""
     x1, y1, x2, y2 = barline_box
@@ -62,11 +120,20 @@ def _runs(column):
     return [(int(a), int(b - a)) for a, b in zip(edges[::2], edges[1::2])]
 
 
-def count_beams(ink: np.ndarray, head_box, unit: float):
+def line_thickness(ink: np.ndarray) -> float:
+    """The height of a staff line in pixels. Most upright strokes of ink on a page of music cross one."""
+    edges = np.diff(np.pad(ink.astype(np.int8), ((1, 1), (0, 0))), axis=0)
+    # Read column by column, the start and the end of each stroke come in the same order.
+    lengths = np.nonzero(edges.T == -1)[1] - np.nonzero(edges.T == 1)[1]
+    return float(np.median(lengths)) if len(lengths) else 0.0
+
+
+def count_beams(ink: np.ndarray, head_box, unit: float, line: float = 0.0):
     """
     Counts the beams or flags on a filled notehead, from the page image.
 
-    ink is a boolean image, head_box the notehead, unit the staff line spacing.
+    ink is a boolean image, head_box the notehead, unit the staff line spacing and
+    line the height of a staff line, which a blurred photo can make as thick as a flag.
     Returns None when no clear stem is found.
     """
     height, width = ink.shape
@@ -95,6 +162,7 @@ def count_beams(ink: np.ndarray, head_box, unit: float):
     ys = start_y + direction * np.arange(depth)
     ys = ys[(ys >= 0) & (ys < height)]
 
+    thinnest = max(0.27 * unit, 1.5 * line)
     best = 0
     for side in (-1, 1):
         counts = []
@@ -102,7 +170,7 @@ def count_beams(ink: np.ndarray, head_box, unit: float):
             x = int(round(stem_x + side * offset * unit))
             if 0 <= x < width:
                 counts.append(sum(
-                    1 for _, size in _runs(ink[ys, x]) if 0.27 * unit <= size <= 1.2 * unit
+                    1 for _, size in _runs(ink[ys, x]) if thinnest <= size <= 1.2 * unit
                 ))
         if counts:
             best = max(best, int(np.median(counts)))
@@ -122,13 +190,14 @@ def _recount_rhythms() -> None:
     ink = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 51, 15
     ) > 0
+    line = line_thickness(ink)
     kinds = [NoteType.QUARTER, NoteType.EIGHTH, NoteType.SIXTEENTH, NoteType.THIRTY_SECOND]
     for note in layers.get_layer("notes"):
         if note.invalid or note.label not in kinds:
             continue
         x1, y1, x2, y2 = note.bbox
         unit = get_unit_size((x1 + x2) // 2, (y1 + y2) // 2)
-        beams = count_beams(ink, note.bbox, unit)
+        beams = count_beams(ink, note.bbox, unit, line)
         if beams is not None:
             note.force_set_label(kinds[beams])
 
@@ -179,16 +248,186 @@ def _split_false_chords() -> None:
     build.get_voices = get_separate_voices
 
 
-def apply() -> None:
-    """Patches the installed oemer. Call before oemer.ete is imported."""
+def _keep_top_staves(found: dict) -> None:
+    """
+    Reads only the top staff where several are played together.
+
+    Without this, a piano's left hand is read as the line of music after the
+    right hand. `found` collects what was left out, for the score to report.
+    """
+    import oemer.build_system as build
     import oemer.staffline_extraction as stafflines
+    from oemer import layers
+
+    # Each staff is numbered as a line of its own. oemer's own pairing also pairs
+    # the lines of a single part, and then alters their rhythms to match.
+    stafflines.further_infer_track_nums = lambda *args, **kwargs: 1
+    extract, align = stafflines.extract, stafflines.align_staffs
+    sort_symbols, build_identity = build.sort_symbols, build.build_identity
+
+    def align_and_count(*args, **kwargs):
+        grid = align(*args, **kwargs)
+        found["rows"] = grid.shape[1]
+        return grid
+
+    def extract_and_join(*args, **kwargs):
+        staffs, zones = extract(*args, **kwargs)
+        for column in staffs:
+            for index, staff in enumerate(column):
+                staff.group = index  # oemer leaves a hole where it gave up on a line
+        ink = (layers.get_layer("symbols_pred") > 0) | (layers.get_layer("staff_pred") > 0)
+        found["joined"] = joined_rows(ink, [
+            [(s.x_left, s.x_right, s.y_upper, s.y_lower) for s in row] for row in staffs.T
+        ])
+        found["lost"] = found["rows"] - staffs.shape[1]
+        return staffs, zones
+
+    def sort_top_symbols(voices):
+        groups = sort_symbols(voices)
+        return {group: items for group, items in groups.items() if group not in found["joined"]}
+
+    def build_identity_with_gaps():
+        from xml.etree.ElementTree import SubElement
+
+        identity = build_identity()
+        extra = SubElement(identity, "miscellaneous")
+        for name in ("joined", "lost"):
+            count = len(found[name]) if name == "joined" else found[name]
+            if count:
+                SubElement(extra, "miscellaneous-field", name=f"{name}-staves").text = str(count)
+        return identity
+
+    stafflines.align_staffs = align_and_count
+    stafflines.extract = extract_and_join
+    build.sort_symbols = sort_top_symbols
+    build.build_identity = build_identity_with_gaps
+
+
+def _read_c_clefs() -> None:
+    """Teaches oemer the alto and tenor clefs."""
+    import oemer.build_system as build
     import oemer.symbol_extraction as symbols
     from oemer import layers
-    from oemer.utils import get_global_unit_size
+    from oemer.utils import find_closest_staffs
 
-    # A trumpet part has one staff per line. Without this, oemer can pair two
-    # lines as piano hands and then alter their rhythms to make them line up.
-    stafflines.further_infer_track_nums = lambda *args, **kwargs: 1
+    gen_clefs, decode_clef = symbols.gen_clefs, build.decode_clef
+    get_chroma, decode_note = build.get_chroma_pitch, build.decode_note
+    treble, bass = symbols.ClefType.G_CLEF, symbols.ClefType.F_CLEF
+    letters = "CDEFGAB"
+
+    def gen_all_clefs(boxes, labels):
+        clefs = gen_clefs(boxes, labels)
+        page = layers.get_layer("clefs_keys_pred")
+        for clef in clefs:
+            x1, y1, x2, y2 = clef.bbox
+            name = classify_clef(page[y1:y2, x1:x2])
+            if name == "c":
+                middle = (y1 + y2) / 2
+                staff, _ = find_closest_staffs((x1 + x2) // 2, (y1 + y2) // 2)
+                raised = (staff.y_center - middle) / staff.unit_size > 0.5
+                clef._label = CClef.TENOR if raised else CClef.ALTO
+            elif name:
+                clef.label = treble if name == "treble" else bass
+        return clefs
+
+    def get_any_chroma(position, clef):
+        if clef not in C_CLEF_STEPS:
+            return get_chroma(position, clef)
+        return letters[(letters.index(get_chroma(position, treble)) + C_CLEF_STEPS[clef]) % 7]
+
+    def decode_any_note(note, clef, *args, **kwargs):
+        if clef not in C_CLEF_STEPS:
+            return decode_note(note, clef, *args, **kwargs)
+        element = decode_note(note, treble, *args, **kwargs)
+        if element is not None:
+            step, octave = element.find("pitch/step"), element.find("pitch/octave")
+            place = letters.index(step.text) + 7 * int(octave.text) + C_CLEF_STEPS[clef]
+            step.text, octave.text = letters[place % 7], str(place // 7)
+        return element
+
+    def decode_any_clef(clef):
+        element = decode_clef(clef)
+        if clef.label in C_CLEF_STEPS:
+            element.find("clef/sign").text = "C"
+            element.find("clef/line").text = str(clef.label.value)
+        if clef.bbox is None:  # oemer found none, and guessed
+            element.find("clef").set("print-object", "no")
+        return element
+
+    symbols.gen_clefs = gen_all_clefs
+    build.get_chroma_pitch = get_any_chroma
+    build.decode_note = decode_any_note
+    build.decode_clef = decode_any_clef
+
+
+def window_starts(length: int, window: int, step: int):
+    """Where each window begins along one side, so that the windows cover all of it."""
+    return [*range(0, max(length - window, 0), step), max(length - window, 0)]
+
+
+def predict_page(image: np.ndarray, predict_window, window: int, classes: int, step: int):
+    """
+    Runs a model over the page in overlapping windows and averages what it says.
+
+    Windows holding only paper are not worth the second each one takes: they are background.
+    """
+    total = np.zeros((*image.shape[:2], classes), np.float32)
+    for y in window_starts(image.shape[0], window, step):
+        for x in window_starts(image.shape[1], window, step):
+            part = image[y:y + window, x:x + window]
+            if int(part.max()) - int(part.min()) < BLANK_CONTRAST:
+                total[y:y + window, x:x + window, 0] += 1
+            else:
+                total[y:y + window, x:x + window] += predict_window(part)
+    # Every class is divided by the same count, so the average is not needed to rank them.
+    return np.argmax(total, axis=-1), total
+
+
+def _infer(model_path, img_path, step_size=None, batch_size=1, manual_th=None, use_tf=False):
+    """Replaces oemer's inference, which looks at every spot four times, blank paper included."""
+    import os
+    import pickle
+
+    import cv2
+    import onnxruntime
+    from oemer.inference import resize_image
+    from PIL import Image
+
+    with open(os.path.join(model_path, "metadata.pkl"), "rb") as handle:
+        info = pickle.load(handle)
+    session = onnxruntime.InferenceSession(
+        os.path.join(model_path, "model.onnx"), providers=[p for p in onnxruntime.get_available_providers() if p != "AzureExecutionProvider"],
+    )
+    image = np.array(resize_image(Image.fromarray(cv2.imread(img_path))))
+    window = info["input_shape"][1]
+    return predict_page(
+        image, lambda part: session.run(info["output_names"], {"input": part[None]})[0][0],
+        window, info["output_shape"][-1], step_size or window * 3 // 4,
+    )
+
+
+def touching_shapes(shapes: np.ndarray, marks: np.ndarray) -> np.ndarray:
+    """Keeps the connected shapes that share a pixel with a mark. Both are 0 or 1 for each pixel."""
+    from scipy import ndimage
+
+    labels, count = ndimage.label(shapes)
+    keep = np.zeros(count + 1, dtype=bool)
+    keep[labels[marks > 0]] = True
+    keep[0] = False
+    return keep[labels].astype(shapes.dtype)
+
+
+def apply() -> None:
+    """Patches the installed oemer. Call before oemer.ete is imported."""
+    import oemer.inference as inference
+    import oemer.symbol_extraction as symbols
+    from oemer import layers
+    from oemer.utils import find_closest_staffs, get_global_unit_size
+
+    inference.inference = _infer
+    found: dict = {"rows": 0, "joined": set(), "lost": 0}
+    _keep_top_staves(found)
+    _read_c_clefs()
 
     predict = symbols.predict
 
@@ -217,9 +456,24 @@ def apply() -> None:
     def gen_real_barlines(boxes):
         unit = get_global_unit_size()
         notes = [n.bbox for n in layers.get_layer("notes") if not n.invalid]
-        return gen_barlines([b for b in boxes if not is_stem(b, notes, unit)])
+        barlines = gen_barlines([b for b in boxes if not is_stem(b, notes, unit)])
+        if found["joined"]:
+            for barline in barlines:
+                # The middle of a barline through two staves is near neither. Its top is on the upper one.
+                x1, y1, x2, _ = barline.bbox
+                barline.group = find_closest_staffs((x1 + x2) // 2, int(y1 + 2 * unit))[0].group
+        return barlines
 
     symbols.gen_barlines = gen_real_barlines
+
+    def parse_barlines(group_map, stems_rests, all_symbols, min_height_unit_ratio=3.75):
+        # The same result as oemer's own, which searches the whole page again for every shape.
+        marks = np.where(stems_rests - group_map > 1, 1, 0)
+        shapes = np.where(all_symbols - group_map > 1, 1, 0)
+        lines = symbols.find_lines(touching_shapes(shapes, marks))
+        return symbols.filter_barlines(lines, min_height_unit_ratio)
+
+    symbols.parse_barlines = parse_barlines
 
     import oemer.rhythm_extraction as rhythm
 
