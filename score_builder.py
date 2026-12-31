@@ -62,7 +62,7 @@ def load_musicxml(path: Path) -> ET.Element:
     else:
         root = ET.parse(path).getroot()
     if root.tag != "score-partwise":
-        raise ValueError(f"Unsupported MusicXML layout '{root.tag}' in {path}")
+        raise ValueError(f"Unsupported MusicXML layout '{root.tag}' in {Path(path).name}")
     return root
 
 

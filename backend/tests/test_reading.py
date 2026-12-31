@@ -3,15 +3,18 @@
 import asyncio
 import xml.etree.ElementTree as ET
 
+import cv2
 import numpy as np
+import pymupdf
 import pytest
 import soundfile
 
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
 from oemer_patches import (
-    classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, window_starts,
+    classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, unread_staves, window_starts,
 )
+from restore_score import MAX_PAGES, load_input_pages
 from score_builder import place_clef, read_page, settle_keys
 
 
@@ -39,6 +42,52 @@ def test_staves_are_joined_only_where_barlines_cross_the_gap():
     ink[20:160, [100, 101, 390, 391]] = True  # through the first two staves
     ink[220:260, [100, 101, 390, 391]] = True
     assert joined_rows(ink, rows) == {1}
+
+
+def test_a_staff_that_was_not_read_is_counted_once():
+    ink = np.zeros((600, 1000), bool)
+    for top in (100, 400):
+        for line in range(5):
+            ink[top + 15 * line:top + 15 * line + 3, 50:950] = True
+    ink[395:470, 480:520] = False  # the second staff is broken in the middle
+    ink[250:252, 50:950] = True  # a lone line is no staff
+    first, second = (50, 950, 100, 160), (50, 950, 400, 460)
+    assert unread_staves(ink, [first]) == 1
+    assert unread_staves(ink, [first, second]) == 0
+
+
+def test_a_long_pdf_is_refused_before_any_page_is_drawn(tmp_path):
+    document = pymupdf.open()
+    for _ in range(MAX_PAGES + 1):
+        document.new_page()
+    document.save(tmp_path / "long.pdf")
+    with pytest.raises(ValueError, match=f"has {MAX_PAGES + 1} pages"):
+        load_input_pages(tmp_path / "long.pdf", tmp_path)
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_every_page_of_a_short_pdf_is_loaded(tmp_path):
+    document = pymupdf.open()
+    for _ in range(2):
+        document.new_page(width=200, height=300)
+    document.save(tmp_path / "short.pdf")
+    pages = load_input_pages(tmp_path / "short.pdf", tmp_path, min_width=1200)
+    assert [cv2.imread(str(page), cv2.IMREAD_GRAYSCALE).shape[1] for page in pages] == [1200] * 2
+
+
+@pytest.mark.parametrize("name", ["huge.pdf", "narrow.png", "broken.pdf", "broken.png", "missing.png"])
+def test_a_page_that_cannot_be_loaded_is_explained_without_server_paths(tmp_path, name):
+    if name == "huge.pdf":
+        document = pymupdf.open()
+        document.new_page(width=14000, height=14000)
+        document.save(tmp_path / name)
+    elif name == "narrow.png":
+        cv2.imwrite(str(tmp_path / name), np.zeros((3000, 2), np.uint8))
+    elif name.startswith("broken"):
+        (tmp_path / name).write_bytes(b"not a picture")
+    with pytest.raises((ValueError, FileNotFoundError)) as error:
+        load_input_pages(tmp_path / name, tmp_path)
+    assert tmp_path.name not in str(error.value)
 
 
 @pytest.mark.parametrize("length", [100, 256, 257, 1000])

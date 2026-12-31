@@ -219,14 +219,12 @@ def segment_notes_from_pitch(
     onset_times = [o.time for o in onsets]
 
     # A note already sounding when the recording starts has no onset of its own.
-    first_sound = float(time[valid][0])
-    if not onset_times or (onset_times[0] - first_sound) * 1000 >= min_duration_ms:
-        onset_times.insert(0, first_sound)
-
-    # An onset close to a change of pitch is the start of the same note.
+    # The note starts there, or at a change of pitch, and an onset close by belongs to that same start.
     near = 0.1
-    changes = pitch_changes(time, frequency, valid)
-    onset_times = sorted([t for t in onset_times if all(abs(t - c) > near for c in changes)] + changes)
+    starts = [float(time[valid][0]), *pitch_changes(time, frequency, valid)]
+    if onset_times and onset_times[0] <= starts[0]:
+        starts.pop(0)
+    onset_times = sorted([t for t in onset_times if all(abs(t - s) > near for s in starts)] + starts)
 
     # Add end time
     end_time = time[-1]

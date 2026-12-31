@@ -102,6 +102,35 @@ def joined_rows(ink: np.ndarray, rows) -> set:
     return joined
 
 
+def unread_staves(staff_ink: np.ndarray, staffs) -> int:
+    """
+    Counts the staves that are on the page and not among those oemer kept.
+
+    staffs holds the (left, right, top, bottom) of the pieces it did keep.
+    """
+    import cv2
+
+    if not len(staffs):
+        return 0
+    unit = float(np.median([(bottom - top) / 4 for _, _, top, bottom in staffs]))
+    # Joins the five lines of a staff, and its lines where notes interrupt them.
+    kernel = np.ones((int(1.6 * unit), int(3 * unit)), np.uint8)
+    shapes = cv2.morphologyEx(staff_ink.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(shapes)
+    rows = []
+    for x, y, width, height, _ in boxes[1:]:
+        if width < 10 * unit or height < 3 * unit:
+            continue
+        kept = any(
+            left < x + width and right > x and top < y + height and bottom > y
+            for left, right, top, bottom in staffs
+        )
+        middle = y + height / 2
+        if not kept and all(abs(middle - other) > 4 * unit for other in rows):
+            rows.append(middle)
+    return len(rows)
+
+
 def is_stem(barline_box, note_boxes, unit: float) -> bool:
     """A tall stroke touching a notehead at one end is a stem, not a barline."""
     x1, y1, x2, y2 = barline_box
@@ -260,18 +289,13 @@ def _keep_top_staves(found: dict) -> None:
     # Each staff is numbered as a line of its own. oemer's own pairing also pairs
     # the lines of a single part, and then alters their rhythms to match.
     stafflines.further_infer_track_nums = lambda *args, **kwargs: 1
-    extract, align = stafflines.extract, stafflines.align_staffs
+    extract = stafflines.extract
     filter_peaks = stafflines.filter_line_peaks
 
     # oemer drops lines that stand out by more than 15 deviations. On a page with only
     # one or two staves, every staff line does.
     stafflines.filter_line_peaks = lambda peaks, norm, *args: filter_peaks(peaks, np.minimum(norm, 15), *args)
     sort_symbols, build_identity = build.sort_symbols, build.build_identity
-
-    def align_and_count(*args, **kwargs):
-        grid = align(*args, **kwargs)
-        found["rows"] = grid.shape[1]
-        return grid
 
     def extract_and_join(*args, **kwargs):
         staffs, zones = extract(*args, **kwargs)
@@ -282,7 +306,9 @@ def _keep_top_staves(found: dict) -> None:
         found["joined"] = joined_rows(ink, [
             [(s.x_left, s.x_right, s.y_upper, s.y_lower) for s in row] for row in staffs.T
         ])
-        found["lost"] = found["rows"] - staffs.shape[1]
+        found["lost"] = unread_staves(layers.get_layer("staff_pred") > 0, [
+            (s.x_left, s.x_right, s.y_upper, s.y_lower) for s in staffs.flat
+        ])
         return staffs, zones
 
     def sort_top_symbols(voices):
@@ -300,7 +326,6 @@ def _keep_top_staves(found: dict) -> None:
                 SubElement(extra, "miscellaneous-field", name=f"{name}-staves").text = str(count)
         return identity
 
-    stafflines.align_staffs = align_and_count
     stafflines.extract = extract_and_join
     build.sort_symbols = sort_top_symbols
     build.build_identity = build_identity_with_gaps
@@ -452,7 +477,7 @@ def apply() -> None:
     from oemer.utils import find_closest_staffs, get_global_unit_size
 
     inference.inference = _infer
-    found: dict = {"rows": 0, "joined": set(), "lost": 0}
+    found: dict = {"joined": set(), "lost": 0}
     _keep_top_staves(found)
     _read_c_clefs()
 
@@ -492,6 +517,17 @@ def apply() -> None:
         return barlines
 
     symbols.gen_barlines = gen_real_barlines
+
+    import oemer.build_system as build
+
+    slot_duration = build.Measure.get_time_slot_dura
+
+    def get_plain_durations(measure, x_center):
+        # oemer's 16-bit lengths cannot go below zero: a step back became one of 65,000 beats.
+        index, durations = slot_duration(measure, x_center)
+        return index, [int(duration) for duration in durations]
+
+    build.Measure.get_time_slot_dura = get_plain_durations
 
     def parse_barlines(group_map, stems_rests, all_symbols, min_height_unit_ratio=3.75):
         # The same result as oemer's own, which searches the whole page again for every shape.
