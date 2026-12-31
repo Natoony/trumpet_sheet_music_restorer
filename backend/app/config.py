@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Literal, Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -119,6 +119,13 @@ class Settings(BaseSettings):
         if v not in valid:
             raise ValueError(f"CREPE_MODEL_CAPACITY must be one of {valid}")
         return v
+
+    @model_validator(mode="after")
+    def refuse_example_key(self) -> "Settings":
+        # The example key is public, so anyone could sign in as any user with it.
+        if not self.DEBUG and self.SECRET_KEY.startswith("your-super-secret-key"):
+            raise ValueError("SECRET_KEY is still the one from .env.example. Set your own.")
+        return self
 
 
 @lru_cache

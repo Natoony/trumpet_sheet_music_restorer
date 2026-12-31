@@ -133,7 +133,7 @@ class S3Storage(StorageBackend):
 
 def get_storage_backend() -> StorageBackend:
     """Factory function to get the configured storage backend."""
-    if settings.STORAGE_BACKEND == "s3":
+    if settings.STORAGE_BACKEND in ("s3", "r2"):
         if not all([settings.S3_ACCESS_KEY, settings.S3_SECRET_KEY, settings.S3_BUCKET]):
             raise ValueError("S3 credentials not configured")
         return S3Storage(
@@ -259,12 +259,27 @@ def validate_file_type(file_data: bytes, filename: str, content_type: str) -> st
     # Special handling for RIFF (could be WAV or other)
     if detected == "audio/x-wav" or detected == "audio/vnd.wave":
         detected = "audio/wav"
-    
-    if detected and detected not in ALLOWED_MIME_TYPES:
+    if detected == "audio/x-flac":
+        detected = "audio/flac"
+    # An M4A is an MP4 with only sound, and many recorders label it as a plain MP4.
+    if detected == "video/mp4" and ext == ".m4a":
+        detected = "audio/mp4"
+    # A PDF may have a few other bytes before its header.
+    if not detected and ext == ".pdf" and b"%PDF" in file_data[:1024]:
+        detected = "application/pdf"
+
+    # An MP3 without tags starts with a frame header: eleven set bits.
+    if not detected and ext == ".mp3" and file_data[:1] == b"\xff" and file_data[1:2] >= b"\xe0":
+        detected = "audio/mpeg"
+
+    # Without this, ffmpeg would open whatever it recognises, such as a playlist of other files.
+    if not detected:
+        raise ValueError(f"This does not look like a {ext} file")
+    if detected not in ALLOWED_MIME_TYPES:
         raise ValueError(f"File type '{detected}' is not allowed")
     
     # Verify the detected type matches the extension
-    if detected and detected != expected_mime:
+    if detected != expected_mime:
         # Allow some close matches
         close_matches = {
             "image/jpeg": ["image/jpg"],

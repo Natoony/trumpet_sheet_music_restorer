@@ -1,8 +1,8 @@
 import type { ScoreEvent } from './types'
 
 const LENGTHS = [3, 4, 6, 8, 9, 12, 18, 24, 36, 48, 72, 96]
-const LOWEST = 54 // F sharp 3, all valves down
-const HIGHEST = 88 // E 6
+const LOWEST = 21 // the ends of a piano keyboard
+const HIGHEST = 108
 
 export type Edit =
   | 'up' | 'down' | 'octaveUp' | 'octaveDown'

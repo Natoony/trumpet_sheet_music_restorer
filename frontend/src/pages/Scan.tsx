@@ -3,8 +3,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Camera, FileUp } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Check, Choice, Field } from '../components/Fields'
+import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { api, type JobDetail } from '../lib/api'
+import { instrumentOf } from '../lib/instruments'
 import { useSession } from '../lib/session'
 import { ACCEPT, prepareUpload, type Upload } from '../lib/upload'
 
@@ -16,14 +18,7 @@ const KEYS = [
   ['Db', 'D♭ major or B♭ minor'], ['Gb', 'G♭ major'],
 ] as const
 const TIMES = ['4/4', '3/4', '2/4', '2/2', '6/8', '3/8', '12/8', '5/4', '7/8']
-const MOVES = [
-  [0, 'B♭ trumpet, kept as written'],
-  [2, 'C instrument, moved up a tone'],
-  [-7, 'E♭ alto saxophone, moved down a fifth'],
-  [-5, 'F horn, moved down a fourth'],
-  [12, 'B♭ trumpet, up an octave'],
-  [-12, 'B♭ trumpet, down an octave'],
-] as const
+const WRITTEN_FOR = 'written-for' // remembered on this device, because most people scan for one instrument
 
 export function Scan() {
   const user = useSession((s) => s.user)
@@ -31,6 +26,7 @@ export function Scan() {
   const client = useQueryClient()
   const [upload, setUpload] = useState<Upload | null>(null)
   const [preview, setPreview] = useState('')
+  const [writtenFor, setWrittenFor] = useState(() => instrumentOf(localStorage.getItem(WRITTEN_FOR))?.id ?? '')
   const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -66,15 +62,12 @@ export function Scan() {
     if (!upload) return
     const form = new FormData(event.currentTarget)
     const value = (name: string) => String(form.get(name) ?? '').trim() || null
-    const shared = {
-      title: value('title'),
-      composer: value('composer'),
-      transpose_semitones: Number(form.get('transpose') ?? 0),
-    }
+    const shared = { title: value('title'), composer: value('composer') }
     const options =
       upload.kind === 'image'
         ? {
             ...shared,
+            written_for: writtenFor,
             override_key: value('key'),
             override_time: value('time'),
             do_deskew: form.has('deskew'),
@@ -89,6 +82,7 @@ export function Scan() {
     body.set('job_type', upload.kind)
     body.set('options', JSON.stringify(options))
     body.set('file', upload.file)
+    if (upload.kind === 'image') localStorage.setItem(WRITTEN_FOR, writtenFor)
     setBusy(true)
     setError('')
     try {
@@ -108,7 +102,8 @@ export function Scan() {
     <div className="max-w-[720px]">
       <h1>Scan a page</h1>
       <p className="mt-3 max-w-prose text-ink-soft">
-        Use printed music with one part on each staff. For several pages, choose one PDF.
+        Use printed music with one part on each staff. One line of notes is kept, so chords and piano left hands are
+        left out. For several pages, choose one PDF.
       </p>
       <div className="mt-6 space-y-6">
         {error && <Notice>{error}</Notice>}
@@ -160,7 +155,13 @@ export function Scan() {
             </div>
             {upload.kind === 'image' ? (
               <>
-                <Choice label="Written for" name="transpose" options={MOVES} defaultValue={0} hint="Parts for other instruments are moved so that they sound the same on a B♭ trumpet." />
+                <InstrumentPicker
+                  label="Written for"
+                  value={writtenFor}
+                  onChange={setWrittenFor}
+                  required
+                  hint="The instrument named on the page. The notes alone do not show it. For piano, flute, violin or anything else that sounds as written, Concert pitch is right too."
+                />
                 <details className="border-y border-line py-1">
                   <summary className="flex min-h-[44px] cursor-pointer items-center font-semibold">If the page is hard to read</summary>
                   <div className="space-y-5 pb-5 pt-2">

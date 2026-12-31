@@ -1,6 +1,6 @@
 ---
-name: Trumpet Restorer
-description: Clean B♭ trumpet parts from worn pages and recordings
+name: Sheet Music Restorer
+description: Clean parts for any instrument, from worn pages and recordings
 colors:
   paper: "#F6F3EC"
   sheet: "#FFFDF8"
@@ -64,13 +64,13 @@ components:
     padding: "12px 14px"
 ---
 
-# Design System: Trumpet Restorer
+# Design System: Sheet Music Restorer
 
 ## Overview
 
 **Creative North Star: "The part on the stand"**
 
-The app is used beside a music stand: by daylight or a stand lamp, with a trumpet in one hand and a phone in the other. The page is warm paper, the writing is dark ink, and the one accent is the brass of the instrument. Engraved music is the most detailed thing on any screen, and everything around it stays quiet.
+The app is used beside a music stand: by daylight or a stand lamp, with an instrument in one hand and a phone in the other. The page is warm paper, the writing is dark ink, and the one accent is the brass of the instrument. Engraved music is the most detailed thing on any screen, and everything around it stays quiet.
 
 The staff is the only ornament, and it always means something: it separates sections, and it carries the progress of a job from left to right.
 
@@ -125,6 +125,7 @@ Controls have gently rounded corners (10px), small ones 6px. Sheets of music hav
 
 - **Buttons:** at least 44px tall. Primary is filled brass, secondary is outlined, quiet is text only. Disabled drops to half strength.
 - **Fields:** visible label above, sheet ground, a line border that turns brass on focus. Errors sit under the field in words.
+- **Instrument field:** a normal field that searches as you type. Its list sits on sheet ground, grouped by family under soft-ink headings, with 44px rows. The active row is pale brass.
 - **Part rows:** name in Fraunces, one line of facts below, a rule between rows.
 - **Staff rule:** five lines, 6px apart, used between sections.
 - **Staff progress:** the same five lines with a brass note that moves right as a job advances. The step is written in words below it.
@@ -135,6 +136,7 @@ Controls have gently rounded corners (10px), small ones 6px. Sheets of music hav
 - **Do** show real engraved music where a picture is needed.
 - **Do** write times as they are: reading a page takes minutes.
 - **Do** say what went wrong and what to do next.
+- **Do** say which pitch is shown: concert pitch, or the instrument by name.
 
 ### Don't:
 - **Don't** use a second accent colour, gradients or glass.

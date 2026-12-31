@@ -68,6 +68,8 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
     """Reject requests with bodies larger than MAX_BODY_SIZE."""
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        if "transfer-encoding" in request.headers:
+            return JSONResponse({"detail": "Content-Length required"}, status.HTTP_411_LENGTH_REQUIRED)
         content_length = request.headers.get("content-length")
         if content_length and int(content_length) > MAX_BODY_SIZE:
             return JSONResponse({"detail": "Request body too large"}, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)

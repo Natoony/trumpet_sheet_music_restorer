@@ -1,13 +1,47 @@
 """Job request/response schemas."""
 
+import unicodedata
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from app.models.job import JobStatus, JobType
 from app.pipelines.score_rebuilder import INSTRUMENTS
+
+
+def printable(text: str) -> str:
+    """Drops control characters, which MusicXML and PostgreSQL cannot hold."""
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cs"))
+
+
+def _known_key(v: Optional[str]) -> Optional[str]:
+    if v is None or v == "Auto-detect":
+        return None
+    valid_keys = {
+        "C", "G", "D", "A", "E", "B", "F#",
+        "F", "Bb", "Eb", "Ab", "Db", "Gb",
+        "Am", "Em", "Bm", "F#m", "C#m",
+        "Dm", "Gm", "Cm", "Fm", "Bbm",
+    }
+    if v not in valid_keys:
+        raise ValueError(f"Invalid key signature: {v}")
+    return v
+
+
+def _known_time(v: Optional[str]) -> Optional[str]:
+    if v is None or v == "Auto-detect":
+        return None
+    valid_times = {"4/4", "3/4", "2/4", "6/8", "2/2", "3/8", "12/8", "5/4", "7/8"}
+    if v not in valid_times:
+        raise ValueError(f"Invalid time signature: {v}")
+    return v
+
+
+Text = Annotated[str, StringConstraints(max_length=200), AfterValidator(printable)]
+KeyName = Annotated[Optional[str], AfterValidator(_known_key)]
+TimeName = Annotated[Optional[str], AfterValidator(_known_time)]
 
 
 class ImageProcessingOptions(BaseModel):
@@ -20,43 +54,18 @@ class ImageProcessingOptions(BaseModel):
     dpi: int = Field(default=400, ge=200, le=600)
     min_width: int = Field(default=2400, ge=1200, le=4800)
     engine_choice: str = Field(default="auto", pattern="^(auto|oemer|audiveris)$")
-    override_key: Optional[str] = None
-    override_time: Optional[str] = None
+    override_key: KeyName = None
+    override_time: TimeName = None
     written_for: str = "concert"  # the instrument the page was written for
     mark_cutoffs: bool = False
-    title: Optional[str] = None
-    composer: Optional[str] = None
+    title: Optional[Text] = None
+    composer: Optional[Text] = None
 
     @field_validator("written_for")
     @classmethod
     def validate_instrument(cls, v: str) -> str:
         if v not in INSTRUMENTS:
             raise ValueError(f"Unknown instrument: {v}")
-        return v
-
-    @field_validator("override_key")
-    @classmethod
-    def validate_key(cls, v: Optional[str]) -> Optional[str]:
-        if v is None or v == "Auto-detect":
-            return None
-        valid_keys = {
-            "C", "G", "D", "A", "E", "B", "F#",
-            "F", "Bb", "Eb", "Ab", "Db", "Gb",
-            "Am", "Em", "Bm", "F#m", "C#m",
-            "Dm", "Gm", "Cm", "Fm", "Bbm",
-        }
-        if v not in valid_keys:
-            raise ValueError(f"Invalid key signature: {v}")
-        return v
-
-    @field_validator("override_time")
-    @classmethod
-    def validate_time(cls, v: Optional[str]) -> Optional[str]:
-        if v is None or v == "Auto-detect":
-            return None
-        valid_times = {"4/4", "3/4", "2/4", "6/8", "2/2", "3/8", "12/8", "5/4", "7/8"}
-        if v not in valid_times:
-            raise ValueError(f"Invalid time signature: {v}")
         return v
 
 
@@ -69,10 +78,10 @@ class AudioProcessingOptions(BaseModel):
     min_note_duration_ms: int = Field(default=50, ge=10, le=500)
     quantize_rhythm: bool = True
     tempo_hint_bpm: Optional[float] = Field(default=None, ge=40, le=240)
-    time_signature_hint: Optional[str] = None
-    key_signature_hint: Optional[str] = None
-    title: Optional[str] = None
-    composer: Optional[str] = None
+    time_signature_hint: TimeName = None
+    key_signature_hint: KeyName = None
+    title: Optional[Text] = None
+    composer: Optional[Text] = None
 
 
 class HybridProcessingOptions(BaseModel):

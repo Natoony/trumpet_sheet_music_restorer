@@ -46,9 +46,9 @@ class User(Base):
     last_login_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     # Relationships
-    jobs: Mapped[list["Job"]] = relationship("Job", back_populates="user", lazy="selectin")
-    corrections: Mapped[list["Correction"]] = relationship("Correction", back_populates="user", lazy="selectin")
-    api_keys: Mapped[list["APIKey"]] = relationship("APIKey", back_populates="user", lazy="selectin")
+    jobs: Mapped[list["Job"]] = relationship("Job", back_populates="user")
+    corrections: Mapped[list["Correction"]] = relationship("Correction", back_populates="user")
+    api_keys: Mapped[list["APIKey"]] = relationship("APIKey", back_populates="user")
 
     __table_args__ = (
         Index("ix_users_email_active", "email", "is_active"),

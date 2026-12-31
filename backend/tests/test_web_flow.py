@@ -3,12 +3,21 @@
 import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from app.utils.storage import get_storage
 from app.workers import runner
 from tests.conftest import PASSWORD
+
+SCORE = (
+    b"<score-partwise><part-list><score-part id='P1'/></part-list><part id='P1'><measure number='1'><attributes>"
+    b"<key><fifths>-2</fifths></key><clef><sign>G</sign><line>2</line></clef></attributes>"
+    b"<note><pitch><step>B</step><alter>-1</alter><octave>4</octave></pitch><duration>4</duration></note>"
+    b"</measure></part></score-partwise>"
+)
 
 
 @pytest.fixture
@@ -19,7 +28,7 @@ def fake_pipeline(monkeypatch):
         assert input_path.read_bytes()
         await progress_callback("omr", 40, "[omr] Reading page 1")
         await progress_callback("engrave", 90, "[engrave] Engraving")
-        return {"pdf_bytes": b"%PDF-1.4 test", "xml_bytes": b"<score/>", "page_count": 1, "engine": "stub"}
+        return {"pdf_bytes": b"%PDF-1.4 test", "xml_bytes": SCORE, "page_count": 1, "engine": "stub"}
 
     monkeypatch.setattr(runner, "load_pipeline", lambda job_type: run)
 
@@ -86,21 +95,42 @@ def test_image_job_runs_and_downloads(client, sign_in, upload, wait_for, fake_pi
     assert job["steps_completed"] == ["queued", "omr", "engrave", "completed"]
     assert datetime.fromisoformat(job["created_at"]).tzinfo is not None
 
-    link = client.get(f"/api/v1/jobs/{job['id']}/download/pdf", headers=headers).json()
-    assert link["filename"] == "Morning Exercise.pdf"
-    pdf = client.get(link["url"])
+    pdf = client.get(f"/api/v1/jobs/{job['id']}/parts/concert/pdf", headers=headers)
     assert pdf.content == b"%PDF-1.4 test"
     assert pdf.headers["content-type"] == "application/pdf"
 
 
-def test_file_links_are_signed(client, sign_in, upload, wait_for, fake_pipeline):
-    headers = sign_in("signed@example.com")
-    job = wait_for(upload(headers).json()["id"], headers)
-    path = job["output_pdf_url"].split("?")[0]
-    assert client.get(path).status_code in (403, 422)
-    assert client.get(f"{path}?token=nope").status_code == 403
-    other = job["output_xml_url"].split("token=")[1]
-    assert client.get(f"{path}?token={other}").status_code == 403
+def test_a_finished_score_is_written_out_for_any_instrument(client, sign_in, upload, wait_for, fake_pipeline, monkeypatch):
+    engraved = []
+    monkeypatch.setattr("app.api.v1.jobs.engrave", lambda xml: engraved.append(xml) or b"%PDF-1.4 part")
+    headers = sign_in("parts@example.com")
+    part = f"/api/v1/jobs/{wait_for(upload(headers).json()['id'], headers)['id']}/parts"
+
+    xml = client.get(f"{part}/trumpet/xml", headers=headers)
+    assert b"<step>C</step><octave>5</octave>" in xml.content
+    assert client.get(f"{part}/trumpet/pdf", headers=headers).content == b"%PDF-1.4 part"
+    assert engraved == [xml.content]
+    assert client.get(f"{part}/tuba", headers=headers).json() == {"out_of_range": [], "to_check": []}
+    assert client.get(f"{part}/double-bass", headers=headers).json()["out_of_range"] == [{"bar": "1", "note": "B♭5"}]
+
+    assert client.get(f"{part}/kazoo/pdf", headers=headers).status_code == 404
+    for path in ("trumpet", "trumpet/xml", "trumpet/pdf"):
+        assert client.get(f"{part}/{path}", headers=sign_in("nosy@example.com")).status_code == 404
+        client.cookies.clear()
+        assert client.get(f"{part}/{path}").status_code in (401, 403)
+
+
+def test_a_score_saved_as_a_trumpet_part_gets_a_new_pdf(client, sign_in, upload, wait_for, fake_pipeline, monkeypatch):
+    saved = (Path(__file__).parent / "data" / "saved_trumpet_part.musicxml").read_bytes()
+    monkeypatch.setattr("app.api.v1.jobs.engrave", lambda xml: b"%PDF-1.4 concert")
+    headers = sign_in("earlier@example.com")
+    job_id = wait_for(upload(headers).json()["id"], headers)["id"]
+    asyncio.run(get_storage().put(f"outputs/{job_id}/score.musicxml", saved, ""))
+    assert client.get(f"/api/v1/jobs/{job_id}/parts/concert/pdf", headers=headers).content == b"%PDF-1.4 concert"
+
+
+def test_an_unknown_instrument_is_refused(sign_in, upload):
+    assert upload(sign_in("kazoo@example.com"), options='{"written_for": "kazoo"}').status_code == 422
 
 
 def test_uploaded_filename_cannot_leave_the_work_folder(client, sign_in, upload, wait_for, fake_pipeline):
@@ -160,8 +190,6 @@ def test_deleting_a_running_job_stops_it(client, sign_in, upload, monkeypatch):
 
 
 def test_files_saved_while_a_job_is_deleted_are_removed(client, sign_in, upload, fake_pipeline, monkeypatch):
-    from app.utils.storage import get_storage
-
     saved, release = threading.Event(), threading.Event()
     storage, put = get_storage(), get_storage().put
 
@@ -182,8 +210,6 @@ def test_files_saved_while_a_job_is_deleted_are_removed(client, sign_in, upload,
 
 
 def test_a_job_deleted_just_before_its_last_save_leaves_no_files(client, sign_in, upload, fake_pipeline, monkeypatch):
-    from app.utils.storage import get_storage
-
     headers = sign_in("last@example.com")
     deleted = []
 
@@ -288,7 +314,7 @@ def test_jobs_can_be_searched_and_deleted(client, sign_in, upload, wait_for, fak
     assert client.delete(f"/api/v1/jobs/{job['id']}", headers=sign_in("other@example.com")).status_code == 404
     assert client.delete(f"/api/v1/jobs/{job['id']}", headers=headers).status_code == 200
     assert search("haydn")["total"] == 0
-    assert client.get(job["output_pdf_url"]).status_code == 404
+    assert not (get_storage().base_path / "outputs" / job["id"]).exists()
 
 
 def test_deleting_an_account_removes_its_files(client, sign_in, upload, wait_for, fake_pipeline):
@@ -296,7 +322,7 @@ def test_deleting_an_account_removes_its_files(client, sign_in, upload, wait_for
     client.post("/api/v1/auth/api-keys", headers=headers, json={"name": "ci"})
     job = wait_for(upload(headers).json()["id"], headers)
     assert client.delete("/api/v1/users/me", headers=headers).status_code == 200
-    assert client.get(job["output_pdf_url"]).status_code == 404
+    assert not (get_storage().base_path / "outputs" / job["id"]).exists()
     assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
 
 

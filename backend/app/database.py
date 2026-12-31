@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy import JSON, DateTime, TypeDecorator
+from sqlalchemy import JSON, DateTime, Engine, TypeDecorator, event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import NullPool
@@ -21,6 +21,12 @@ _is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 
 # Use JSONB on PostgreSQL, JSON on SQLite
 JSON_TYPE = JSONB if not _is_sqlite else JSON
+
+if _is_sqlite:
+    # Off by default, and SQLite reuses ids: a row left by a deleted user would go to the next one.
+    @event.listens_for(Engine, "connect")
+    def _check_foreign_keys(connection, _record) -> None:
+        connection.execute("PRAGMA foreign_keys = ON")
 
 
 class Base(DeclarativeBase):

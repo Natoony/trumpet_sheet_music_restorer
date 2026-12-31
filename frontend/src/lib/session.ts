@@ -15,7 +15,7 @@ export const queryClient = new QueryClient({
 
 // Which player this browser is signed in as. It holds no secret: the session itself is in a cookie.
 // It saves visitors a failed request, and tells other tabs when the player changes.
-const HINT = 'trumpet-signed-in'
+const HINT = 'signed-in-as'
 
 // Earlier versions kept their tokens here, where any script on the page could read them.
 localStorage.removeItem('auth-storage')

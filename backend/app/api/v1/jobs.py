@@ -21,6 +21,7 @@ from fastapi import (
 )
 from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -44,6 +45,7 @@ from app.schemas.job import (
     JobListParams,
     JobListResponse,
     PartDetail,
+    printable,
 )
 from app.utils.logging import get_logger
 from app.utils.storage import get_storage, save_upload_file
@@ -99,7 +101,8 @@ async def create_job(
 
     # Validate file
     # Keep only the last part, so a crafted name cannot point at another folder.
-    filename = PurePosixPath((file.filename or "").replace("\\", "/")).name
+    name = PurePosixPath(printable(file.filename or "").replace("\\", "/"))
+    filename = name.stem[:200] + name.suffix
     if not filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -139,10 +142,21 @@ async def create_job(
         expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.FILE_TTL_HOURS),
     )
     db.add(job)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:  # such as an account deleted during the upload
+        await delete_files([storage_key])
+        raise
     await db.refresh(job)
 
-    dispatch(job)
+    try:
+        dispatch(job)
+    except Exception:
+        logger.exception("Job could not be queued", job_id=str(job.id))
+        await db.delete(job)
+        await db.commit()
+        await delete_files([storage_key])
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The server cannot take new jobs right now. Try again later.")
 
     logger.info("Job created", job_id=str(job.id), job_type=job_type.value, user_id=user.id)
 
@@ -246,8 +260,11 @@ async def job_websocket(
             if job.status in FINISHED:
                 await websocket.close()
                 return
+            await db.commit()  # gives the connection back while waiting
             await asyncio.sleep(1)
             await db.refresh(job)
+    except InvalidRequestError:  # the job was deleted
+        await websocket.close()
     except WebSocketDisconnect:
         logger.info("WebSocket disconnected", job_id=str(job_id))
 
@@ -320,6 +337,7 @@ async def get_part_pdf(
     job, part = await _load_part(job_id, instrument, user, db)
     pdf = await get_storage().get(job.output_pdf_storage_key) if part.is_saved_as_is else None
     if pdf is None:
+        await db.commit()  # gives the connection back: engraving can take minutes
         async with engraving:
             pdf = await asyncio.to_thread(engrave, part.xml())
     return Response(pdf, media_type="application/pdf")
@@ -361,7 +379,10 @@ async def remove_job(job: Job, db: AsyncSession) -> list[str]:
 
 async def delete_files(keys: list[str]) -> None:
     for key in keys:
-        await get_storage().delete(key)
+        try:
+            await get_storage().delete(key)
+        except Exception:  # the rows are gone, so the other files must still go
+            logger.exception("File could not be deleted", key=key)
 
 
 async def _load_part(job_id: uuid.UUID, instrument: str, user: User, db: AsyncSession) -> tuple[Job, Part]:
