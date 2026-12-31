@@ -5,7 +5,7 @@ name: iOS build
 on:
   push:
     branches: [web-and-ios, ios-app]
-    paths: [frontend/**, backend/app/**, .github/**]
+    paths: [frontend/**, backend/app/**, "instruments.*", .github/**]
   workflow_dispatch:
 
 permissions:

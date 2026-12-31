@@ -16,7 +16,7 @@ final class AppUITests: XCTestCase {
             account.tap()
             tap(page.buttons["Sign out"])
             tap(page.links["Create an account"])
-            tap(page.links["Trumpet Restorer"])
+            tap(page.links["Sheet Music Restorer"])
         }
     }
 
@@ -56,6 +56,10 @@ final class AppUITests: XCTestCase {
         let add = app.buttons["Add"]
         if add.waitForExistence(timeout: 5) { add.tap() }
         find(page.buttons["Restore this page"], "the photo was not taken over")
+        tap(page.staticTexts["Written for"]) // its label, which opens the list
+        app.typeText("Bb trump")
+        photograph("choosing an instrument")
+        tap(page.descendants(matching: .any)["B♭ trumpet"].firstMatch)
         photograph("photo chosen")
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
