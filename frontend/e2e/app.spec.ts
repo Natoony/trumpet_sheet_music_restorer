@@ -135,6 +135,27 @@ test('a page that cannot be read says why', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Try another file' })).toBeVisible()
 })
 
+test('a score or list that fails to load can be tried again', async ({ page }) => {
+  await signUp(page)
+  await upload(page, 'Second Try')
+  await expect(page.getByRole('img', { name: 'Second Try, page 1 of 1' })).toBeVisible({ timeout: 20_000 })
+  const score = page.url()
+  for (const [url, failed, loaded] of [
+    ['/', page.getByRole('heading', { name: 'Your scores' }), page.getByRole('link', { name: /Second Try/ })],
+    [score, page.getByRole('heading', { name: 'This score could not be opened' }), page.getByRole('heading', { name: 'Second Try' })],
+  ] as const) {
+    // 400 rather than 500, because the app repeats a 500 by itself first.
+    await page.route(/api\/v1\/jobs/, (route) => route.fulfill({ status: 400, json: { detail: 'Not now.' } }))
+    await page.goto(url)
+    await expect(failed).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText('Not now.')
+    await page.unroute(/api\/v1\/jobs/)
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(loaded).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  }
+})
+
 test('a running scan can be cancelled, and progress works without a WebSocket', async ({ page }) => {
   await page.addInitScript(() => {
     // A proxy that does not pass WebSockets on looks like this.
