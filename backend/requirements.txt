@@ -18,6 +18,7 @@ psycopg2-binary==2.9.9
 
 # Task Queue
 celery==5.4.0
+kombu==5.4.2  # newer versions refuse redis 5
 redis==5.0.8
 flower==2.0.1
 

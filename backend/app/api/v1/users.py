@@ -118,10 +118,12 @@ async def delete_account(
     """Delete the account with every score, uploaded file and key it owns."""
     user_id = user.id
     files: list[str] = []
-    for job in (await db.scalars(select(Job).where(Job.user_id == user_id))).all():
-        files += await remove_job(job, db)
+    # These come first: they lock out an upload that would add a job after the list below is read.
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
     for table in (APIKey, RefreshToken):
         await db.execute(delete(table).where(table.user_id == user_id))
+    for job in (await db.scalars(select(Job).where(Job.user_id == user_id))).all():
+        files += await remove_job(job, db)
     await db.execute(delete(User).where(User.id == user_id))
     await db.commit()
     await delete_files(files)

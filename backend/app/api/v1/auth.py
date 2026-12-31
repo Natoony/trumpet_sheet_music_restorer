@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import check_login_rate_limit, get_current_user, get_db, record_login_attempt
@@ -92,12 +93,10 @@ async def register(
 ) -> User:
     """Register a new user."""
     # Check if email exists
+    taken = HTTPException(status.HTTP_409_CONFLICT, "Email already registered")
     existing = await db.execute(select(User).where(User.email == data.email))
     if existing.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email already registered",
-        )
+        raise taken
 
     # Validate password strength
     try:
@@ -116,7 +115,10 @@ async def register(
         is_verified=False,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:  # another request registered it a moment ago
+        raise taken
     await db.refresh(user)
 
     logger.info("User registered", user_id=user.id)
@@ -196,17 +198,19 @@ async def refresh(
             detail=str(e),
         )
 
-    # Verify token exists and not revoked
-    token_hash = hash_token(refresh_token)
-    result = await db.execute(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == token_hash,
+    # Each refresh token works once. Checking and revoking in one step keeps that true for two requests at once.
+    now = datetime.now(timezone.utc)
+    revoked = await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.token_hash == hash_token(refresh_token),
             RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
         )
+        .values(revoked_at=now)
+        .execution_options(synchronize_session=False)
     )
-    token_record = result.scalar_one_or_none()
-
-    if not token_record or token_record.expires_at < datetime.now(timezone.utc):
+    if revoked.rowcount != 1:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
@@ -219,8 +223,6 @@ async def refresh(
             detail="User not found or inactive",
         )
 
-    # Each refresh token works once
-    token_record.revoked_at = datetime.now(timezone.utc)
     tokens = _issue_tokens(user, response, db, platform)
     await db.commit()
     return tokens

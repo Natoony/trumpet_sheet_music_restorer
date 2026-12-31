@@ -134,7 +134,7 @@ async def _run_job(job_id: str) -> dict:
             job.progress = 5
             job.current_step = "Starting"
             job.steps_completed = ["queued"]
-            await db.commit()
+            await save()
 
             storage = get_storage()
             data = await storage.get(job.input_storage_key)
@@ -179,6 +179,10 @@ async def _run_job(job_id: str) -> dict:
             return await discard()
         except Exception as exc:
             logger.exception("Job failed", job_id=job_id)
+            try:
+                await stop_if_cancelled()
+            except JobCancelled:
+                return await discard()
             job.status = JobStatus.FAILED
             job.error_message = str(exc)
 
