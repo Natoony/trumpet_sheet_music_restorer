@@ -51,7 +51,7 @@ export function Layout() {
         </div>
       </header>
 
-      <main id="main" className={`mx-auto w-full max-w-[960px] flex-1 px-4 py-8 sm:px-6 sm:py-12 ${signedOut ? '' : 'pb-[calc(8.5rem+env(safe-area-inset-bottom))] sm:pb-12'}`}>
+      <main id="main" className={`mx-auto w-full max-w-[960px] flex-1 px-4 py-8 sm:px-6 sm:py-12 ${signedOut ? '' : 'pb-28 sm:pb-12'}`}>
         <Outlet />
       </main>
 
