@@ -126,12 +126,10 @@ function Working({ job }: { job: JobDetail }) {
       </div>
       <p className="mt-3 font-semibold" aria-live="polite">{step}</p>
       {job.started_at && (
-        <p className="mt-1 tabular-nums text-ink-soft">
-          Running for <Elapsed since={job.started_at} />
-          {job.job_type === 'image' && '. The note above stands still while a page is being read.'}
-        </p>
+        <p className="mt-1 tabular-nums text-ink-soft">Running for <Elapsed since={job.started_at} /></p>
       )}
-      <p className="mt-1 max-w-prose text-ink-soft">
+      <p className="mt-4 max-w-prose text-ink-soft">
+        {job.started_at && job.job_type === 'image' && 'The note above stands still while a page is being read. '}
         {job.job_type === 'image' ? 'A page can take from one to twenty minutes, depending on the computer that reads it.' : 'This takes about as long as the recording.'}{' '}
         You can leave this page. The score will be waiting for you.
       </p>
@@ -219,7 +217,7 @@ function Player({ job, instrument, bpm, onTempo }: {
   const [bar, setBar] = useState<string>()
   const [error, setError] = useState('')
   const stopPlaying = useRef(() => {})
-  const { data: tune, error: missing } = useQuery({
+  const { data: tune, error: missing, isFetching, refetch } = useQuery({
     queryKey: ['tune', job.id],
     queryFn: async () => readMusicXml(await (await fetchFile(`/jobs/${job.id}/parts/${CONCERT.id}/xml`)).text()),
     staleTime: Infinity,
@@ -246,17 +244,18 @@ function Player({ job, instrument, bpm, onTempo }: {
 
   return (
     <div className="mt-6">
-      <div className="max-w-[11rem]">
-        <Tempo bpm={tempo} hint="Quarter notes a minute." onChange={(wanted) => { stop(); onTempo(wanted) }} />
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-3">
+      {!missing && <div className="flex flex-wrap items-center gap-3">
         <button className="btn btn-secondary" onClick={play} disabled={!tune?.events.length}>
-          {playing ? <Square size={16} aria-hidden /> : <Play size={16} aria-hidden />}
+          {playing ? <Square size={16} fill="currentColor" aria-hidden /> : <Play size={16} fill="currentColor" aria-hidden />}
           {playing ? 'Stop' : 'Play the score'}
         </button>
         {playing && <p className="tabular-nums text-ink-soft">{bar === undefined ? 'Getting the sound ready…' : bar === '0' ? 'Pickup' : `Bar ${bar}`}</p>}
+      </div>}
+      {(error || missing) && <div className="mt-3"><Notice>{error || `The notes to play could not be loaded. ${messageOf(missing)}`}</Notice></div>}
+      {missing && <button className="btn btn-secondary mt-3" onClick={() => refetch()} disabled={isFetching}>Try again</button>}
+      <div className="mt-4 max-w-[11rem]">
+        <Tempo bpm={tempo} hint="Quarter notes a minute." onChange={(wanted) => { stop(); onTempo(wanted) }} />
       </div>
-      {(error || missing) && <div className="mt-3"><Notice>{error || messageOf(missing)}</Notice></div>}
     </div>
   )
 }

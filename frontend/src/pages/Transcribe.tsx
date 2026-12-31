@@ -167,6 +167,7 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
   const [selected, setSelected] = useState(-1)
   const [speed, setSpeed] = useState(1)
   const [playing, setPlaying] = useState<'score' | 'recording' | null>(null)
+  const [gettingReady, setGettingReady] = useState(false)
   const [error, setError] = useState('')
   const stopPlaying = useRef(() => {})
 
@@ -184,6 +185,7 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
     stopPlaying.current()
     stopPlaying.current = () => {}
     setPlaying(null)
+    setGettingReady(false)
   }, [])
   useEffect(() => () => stopPlaying.current(), [])
 
@@ -205,18 +207,23 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
     if (edit === 'delete') setSelected(Math.min(selected, next.length - 1))
   }
 
+  const sound = (index: number) => {
+    setGettingReady(false)
+    setSelected(index)
+  }
   const play = (what: 'score' | 'recording') => {
     if (playing) stop()
     if (playing === what) return
     setError('')
     stopPlaying.current =
       what === 'score'
-        ? playScore(events, rhythm, speed, instrument.program, setSelected, (problem) => {
+        ? playScore(events, rhythm, speed, instrument.program, sound, (problem) => {
             stop()
             if (problem) setError(messageOf(problem))
           })
         : playRecording(take.recording.buffer, stop)
     setPlaying(what)
+    setGettingReady(what === 'score')
   }
 
   const save = async (kind: 'pdf' | 'musicxml' | 'mid') => {
@@ -283,6 +290,22 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
         </div>
       </div>
 
+      {/* Above the note buttons, which appear while it plays and would push Stop away from under a finger. */}
+      <div className="mt-5 flex flex-wrap items-end gap-3">
+        <button className="btn btn-secondary" onClick={() => play('score')} disabled={!events.length}>
+          {playing === 'score' ? <Square size={16} fill="currentColor" aria-hidden /> : <Play size={16} fill="currentColor" aria-hidden />}
+          {playing === 'score' ? 'Stop' : 'Play the score'}
+        </button>
+        <button className="btn btn-secondary" onClick={() => play('recording')}>
+          {playing === 'recording' ? <Square size={16} fill="currentColor" aria-hidden /> : <Play size={16} fill="currentColor" aria-hidden />}
+          {playing === 'recording' ? 'Stop' : 'Play the recording'}
+        </button>
+        <div className="basis-44">
+          <Choice label="Score speed" options={SPEEDS} value={speed} onChange={(event) => { stop(); setSpeed(Number(event.target.value)) }} />
+        </div>
+      </div>
+      {gettingReady && <p className="mt-3 text-ink-soft" role="status">Getting the sound ready…</p>}
+
       <NoteBar
         note={part.events[selected]}
         fifths={part.fifths}
@@ -294,20 +317,6 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
           setHistory(history.slice(0, -1))
         }}
       />
-
-      <div className="mt-8 flex flex-wrap items-end gap-3">
-        <button className="btn btn-secondary" onClick={() => play('score')} disabled={!events.length}>
-          {playing === 'score' ? <Square size={16} aria-hidden /> : <Play size={16} aria-hidden />}
-          {playing === 'score' ? 'Stop' : 'Play the score'}
-        </button>
-        <button className="btn btn-secondary" onClick={() => play('recording')}>
-          {playing === 'recording' ? <Square size={16} aria-hidden /> : <Play size={16} aria-hidden />}
-          {playing === 'recording' ? 'Stop' : 'Play the recording'}
-        </button>
-        <div className="basis-44">
-          <Choice label="Score speed" options={SPEEDS} value={speed} onChange={(event) => { stop(); setSpeed(Number(event.target.value)) }} />
-        </div>
-      </div>
 
       <div className="staff-rule my-10" aria-hidden />
 
@@ -363,7 +372,7 @@ function NoteBar({ note, fifths, instrument, canUndo, onEdit, onUndo }: {
 }) {
   if (!note) {
     return (
-      <div className="mt-4 flex min-h-[44px] flex-wrap items-center gap-3 text-ink-soft">
+      <div className="mt-5 flex min-h-[44px] flex-wrap items-center gap-3 text-ink-soft">
         <p>Tap a note to correct it{instrument.valves && ' or see its fingering'}.</p>
         {canUndo && <button className="btn btn-quiet" onClick={onUndo}>Undo</button>}
       </div>
@@ -373,7 +382,7 @@ function NoteBar({ note, fifths, instrument, canUndo, onEdit, onUndo }: {
   const valves = instrument.valves ? VALVES[note.midi - 54] : undefined
   const about = note.midi < low || note.midi > high ? 'outside the usual range' : valves !== undefined && describeValves(valves)
   return (
-    <div className="mt-4">
+    <div className="mt-5">
       <p aria-live="polite"><span className="text-lg font-semibold">{noteName(note.midi, fifths)}</span>{about && `, ${about}`}</p>
       <div className="mt-2 grid grid-cols-2 gap-2 min-[420px]:flex min-[420px]:flex-wrap">
         {EDITS.map(([edit, label, title]) => (
