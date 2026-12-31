@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "backend"))
 
 import uvicorn
 
+from app.pipelines import CannotRead
 from app.api.v1 import jobs
 from app.workers import runner
 
@@ -54,7 +55,7 @@ def staff_pdf(pages: int) -> bytes:
 
 async def stand_in(input_path, work_dir, options, progress_callback):
     if options.get("title") == "Unreadable":
-        raise ValueError("No staves were found on this page.")
+        raise CannotRead("No staves were found on this page.")
     for step, progress, message in [
         ("load", 15, "Loaded 1 page(s)"),
         ("omr_1", 30, "Running OMR on page 1"),
