@@ -40,6 +40,10 @@ REST_VALUES = [
 NOTICES = "bars-to-check"  # the <miscellaneous-field> that keeps what to compare with the page
 
 
+class CannotRead(ValueError):
+    """The file cannot be read, with a message written for the player."""
+
+
 def key_fifths(name: str) -> int:
     """Converts a key name ('Bb', 'F#m', 'C') to sharps (+) or flats (-)."""
     name = name.strip()
@@ -484,7 +488,7 @@ def build_score(
             measure["disputed"] = position in disputed
         measures.extend(merged)
     if not any(n["pitch"] for m in measures for n in m["notes"]):
-        raise ValueError(
+        raise CannotRead(
             "No notes were found on this page. Try a sharper photo with the page lying flat."
         )
 

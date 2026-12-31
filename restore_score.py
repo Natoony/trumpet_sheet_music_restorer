@@ -55,7 +55,7 @@ except ImportError:  # older PyMuPDF only has the fitz module name
     import fitz
 import numpy as np
 
-from score_builder import build_score
+from score_builder import CannotRead, build_score
 
 # Configure clear, informative logging
 logging.basicConfig(
@@ -66,6 +66,7 @@ logger = logging.getLogger("sheet_music_restorer")
 
 MAX_PAGES = 30  # reading takes minutes a page
 MAX_PIXELS = 100_000_000  # a page; A3 at 600 DPI is 70 million
+UNREADABLE_PAGE = "This page could not be read. Try a sharper photo with the page lying flat."
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +94,7 @@ def load_input_pages(
         # Upscale low-resolution screenshots/photos so staff lines & flags are crisp
         scale = max(min_width / float(w), 1)
         if h * w * scale * scale > MAX_PIXELS:
-            raise ValueError(f"Page {len(saved_paths) + 1} is too large, or too tall and narrow, to read.")
+            raise CannotRead(f"Page {len(saved_paths) + 1} is too large, or too tall and narrow, to read.")
         if scale > 1:
             new_w, new_h = int(round(w * scale)), int(round(h * scale))
             logger.info(
@@ -114,16 +115,16 @@ def load_input_pages(
         try:
             doc = fitz.open(str(input_path))
         except Exception as exc:  # its message names the file's place on the server
-            raise ValueError("This PDF could not be opened. It may be damaged.") from exc
+            raise CannotRead("This PDF could not be opened. It may be damaged.") from exc
         if len(doc) == 0:
-            raise ValueError("The provided PDF contains zero pages.")
+            raise CannotRead("This PDF has no pages.")
         if len(doc) > MAX_PAGES:
-            raise ValueError(
+            raise CannotRead(
                 f"This PDF has {len(doc)} pages. At most {MAX_PAGES} can be read at once, so please split it."
             )
         for page_idx, page in enumerate(doc):
             if page.rect.width * page.rect.height * (dpi / 72) ** 2 > MAX_PIXELS:
-                raise ValueError(f"Page {page_idx + 1} of this PDF is too large to read.")
+                raise CannotRead(f"Page {page_idx + 1} of this PDF is too large to read.")
             pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
             img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
                 pix.height, pix.width
@@ -133,7 +134,7 @@ def load_input_pages(
     else:
         img = cv2.imread(str(input_path), cv2.IMREAD_GRAYSCALE)
         if img is None:
-            raise ValueError("This image could not be opened. Try a JPG, PNG or PDF.")
+            raise CannotRead("This image could not be opened. Try a JPG, PNG or PDF.")
         logger.info(f"Loaded image ({img.shape[1]}x{img.shape[0]} px)")
         save(img)
 
@@ -546,10 +547,7 @@ def run_omr_on_page(
         logger.info(f"Running oemer on {img_path.name} (this can take a few minutes per page)...")
         readings = run_oemer(img_path, page_out)
         if not readings:
-            raise RuntimeError(
-                "oemer could not read this page. The terminal shows its error. Try a "
-                "sharper scan, or install Audiveris and select it as the OMR engine."
-            )
+            raise CannotRead(UNREADABLE_PAGE)
         return readings
 
     elif engine == "audiveris":
@@ -565,12 +563,11 @@ def run_omr_on_page(
         try:
             subprocess.run(cmd, check=True)
         except subprocess.CalledProcessError as exc:
-            # The original message holds the whole command, server paths included.
-            raise RuntimeError(f"Audiveris could not read this page (exit code {exc.returncode}).") from exc
+            raise CannotRead(UNREADABLE_PAGE) from exc
 
         candidates = list(page_out.rglob("*.mxl")) + list(page_out.rglob("*.musicxml"))
         if not candidates:
-            raise FileNotFoundError("Audiveris found no music on this page.")
+            raise CannotRead(UNREADABLE_PAGE)
         return [candidates[0]]
 
     else:
@@ -609,7 +606,7 @@ def read_page_with_omr(
     for image in images:
         try:
             readings.extend(run_omr_on_page(image, omr_dir, engine, audiveris_bin))
-        except (RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as exc:
+        except (CannotRead, RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as exc:
             failure = exc
     if not readings:
         raise failure

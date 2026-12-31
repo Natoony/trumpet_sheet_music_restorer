@@ -50,7 +50,7 @@ class ImageProcessingOptions(BaseModel):
     do_deskew: bool = True
     do_torn: bool = True
     do_blurry: bool = True
-    thorough: bool = True
+    thorough: bool = False
     dpi: int = Field(default=400, ge=200, le=600)
     min_width: int = Field(default=2400, ge=1200, le=4800)
     engine_choice: str = Field(default="auto", pattern="^(auto|oemer|audiveris)$")

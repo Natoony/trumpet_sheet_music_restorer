@@ -46,7 +46,7 @@ async def run_image_pipeline(
     override_time = options.get("override_time")
     written_for = options.get("written_for", "concert")
     mark_cutoffs = options.get("mark_cutoffs", False)
-    thorough = options.get("thorough", True)  # Default to thorough mode
+    thorough = options.get("thorough", False)
     title = options.get("title")
     composer = options.get("composer")
 
