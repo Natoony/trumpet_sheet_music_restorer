@@ -75,8 +75,8 @@ class Job(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)  # auto-cleanup
 
     # Relationships
-    user: Mapped[Optional["User"]] = relationship("User", back_populates="jobs", lazy="selectin")
-    corrections: Mapped[list["Correction"]] = relationship("Correction", back_populates="job", lazy="selectin")
+    user: Mapped[Optional["User"]] = relationship("User", back_populates="jobs")
+    corrections: Mapped[list["Correction"]] = relationship("Correction", back_populates="job")
 
     __table_args__ = (
         Index("ix_jobs_user_status", "user_id", "status"),
@@ -111,8 +111,8 @@ class Correction(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, server_default=func.now(), nullable=False)
 
     # Relationships
-    job: Mapped["Job"] = relationship("Job", back_populates="corrections", lazy="selectin")
-    user: Mapped["User"] = relationship("User", back_populates="corrections", lazy="selectin")
+    job: Mapped["Job"] = relationship("Job", back_populates="corrections")
+    user: Mapped["User"] = relationship("User", back_populates="corrections")
 
     __table_args__ = (
         Index("ix_corrections_job_user", "job_id", "user_id"),

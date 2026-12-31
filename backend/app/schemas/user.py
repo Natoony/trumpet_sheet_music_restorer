@@ -1,11 +1,15 @@
 """User and authentication schemas."""
 
 from datetime import datetime
-from typing import Optional, List
+from typing import Annotated, Optional, List
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
 
 from app.models.user import SubscriptionTier
+
+
+# Phones capitalise the first letter, and nobody has two addresses that differ only by case.
+LowerEmail = Annotated[EmailStr, AfterValidator(str.lower)]
 
 
 class UserBase(BaseModel):
@@ -59,12 +63,12 @@ class TokenPayload(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
+    email: LowerEmail
+    password: str = Field(..., max_length=128)
 
 
 class RegisterRequest(UserCreate):
-    pass
+    email: LowerEmail
 
 
 class PasswordResetRequest(BaseModel):
