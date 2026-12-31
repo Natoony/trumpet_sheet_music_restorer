@@ -50,7 +50,7 @@ class ImageProcessingOptions(BaseModel):
     do_deskew: bool = True
     do_torn: bool = True
     do_blurry: bool = True
-    thorough: bool = True
+    thorough: bool = False
     dpi: int = Field(default=400, ge=200, le=600)
     min_width: int = Field(default=2400, ge=1200, le=4800)
     engine_choice: str = Field(default="auto", pattern="^(auto|oemer|audiveris)$")
@@ -134,6 +134,7 @@ class JobResponse(BaseModel):
 class JobDetail(JobResponse):
     """Job response with full details."""
 
+    started_at: Optional[datetime]
     options: Dict[str, Any]
     original_file_size: int
     original_content_type: str
@@ -167,6 +168,7 @@ class JobProgressUpdate(BaseModel):
     status: JobStatus
     progress: int
     current_step: Optional[str]
+    started_at: Optional[datetime]
     steps_completed: List[str]
     logs: List[str]
     error_message: Optional[str] = None

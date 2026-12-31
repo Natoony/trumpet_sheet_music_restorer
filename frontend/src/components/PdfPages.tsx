@@ -10,6 +10,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 export function PdfPages({ file, title }: { file: Blob; title: string }) {
   const box = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
+  const [drawn, setDrawn] = useState(false)
 
   useEffect(() => {
     let current = true
@@ -33,7 +34,9 @@ export function PdfPages({ file, title }: { file: Blob; title: string }) {
         await page.render({ canvasContext: canvas.getContext('2d')!, viewport }).promise
         pages.push(canvas)
       }
-      if (current) holder.replaceChildren(...pages)
+      if (!current) return
+      holder.replaceChildren(...pages)
+      setDrawn(true)
     }
     draw().catch(() => current && setFailed(true))
     return () => {
@@ -45,6 +48,7 @@ export function PdfPages({ file, title }: { file: Blob; title: string }) {
   return (
     <>
       {failed && <Notice>The preview could not be drawn. You can still save the PDF.</Notice>}
+      {!drawn && !failed && <p className="text-ink-soft">Drawing the pages…</p>}
       <div ref={box} className="space-y-6" />
     </>
   )

@@ -17,6 +17,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.config import settings
 from app.database import worker_session
 from app.models.job import Job, JobStatus, JobType
+from app.pipelines import CannotRead
 from app.utils.logging import get_logger
 from app.utils.storage import get_storage
 
@@ -139,7 +140,7 @@ async def _run_job(job_id: str) -> dict:
             storage = get_storage()
             data = await storage.get(job.input_storage_key)
             if data is None:
-                raise FileNotFoundError("The uploaded file is no longer available")
+                raise CannotRead("The uploaded file is no longer available. Please upload it again.")
 
             name = Path(job.original_filename)
             options = {**job.options}
@@ -184,7 +185,10 @@ async def _run_job(job_id: str) -> dict:
             except JobCancelled:
                 return await discard()
             job.status = JobStatus.FAILED
-            job.error_message = str(exc)
+            # Other errors can hold server paths and commands, so those stay in the log.
+            job.error_message = str(exc) if isinstance(exc, CannotRead) else (
+                "Something went wrong while reading this file. Please try again."
+            )
 
         job.completed_at = datetime.now(timezone.utc)
         job.duration_seconds = time.monotonic() - started

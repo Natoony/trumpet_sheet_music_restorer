@@ -110,6 +110,20 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   await expect(page.getByRole('heading', { name: 'No scores yet' })).toBeVisible()
 })
 
+test('a finished scan plays with the sound of the chosen instrument', async ({ page }) => {
+  await signUp(page)
+  await upload(page, 'Evening Song')
+  await expect(page.getByRole('button', { name: 'Play the score' })).toBeEnabled({ timeout: 20_000 })
+  await chooseInstrument(page, 'Show for', 'alto sax', 'Alto saxophone')
+  const [sound] = await Promise.all([
+    page.waitForResponse(/\/66-.*\.flac$/), // General MIDI's alto saxophone
+    page.getByRole('button', { name: 'Play the score' }).click(),
+  ])
+  expect(sound.ok()).toBe(true)
+  await expect(page.getByText(/^Bar \d+$/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Play the score' })).toBeVisible() // it ends by itself
+})
+
 test('a session survives a reload and ends on sign out', async ({ page }) => {
   const email = await signUp(page)
   await page.reload()
@@ -135,6 +149,27 @@ test('a page that cannot be read says why', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Try another file' })).toBeVisible()
 })
 
+test('a score or list that fails to load can be tried again', async ({ page }) => {
+  await signUp(page)
+  await upload(page, 'Second Try')
+  await expect(page.getByRole('img', { name: 'Second Try, page 1 of 1' })).toBeVisible({ timeout: 20_000 })
+  const score = page.url()
+  for (const [url, failed, loaded] of [
+    ['/', page.getByRole('heading', { name: 'Your scores' }), page.getByRole('link', { name: /Second Try/ })],
+    [score, page.getByRole('heading', { name: 'This score could not be opened' }), page.getByRole('heading', { name: 'Second Try' })],
+  ] as const) {
+    // 400 rather than 500, because the app repeats a 500 by itself first.
+    await page.route(/api\/v1\/jobs/, (route) => route.fulfill({ status: 400, json: { detail: 'Not now.' } }))
+    await page.goto(url)
+    await expect(failed).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText('Not now.')
+    await page.unroute(/api\/v1\/jobs/)
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(loaded).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  }
+})
+
 test('a running scan can be cancelled, and progress works without a WebSocket', async ({ page }) => {
   await page.addInitScript(() => {
     // A proxy that does not pass WebSockets on looks like this.
@@ -150,6 +185,7 @@ test('a running scan can be cancelled, and progress works without a WebSocket', 
   await signUp(page)
   await upload(page, 'Slow')
   await expect(page.getByText('Reading the notes, page 1')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/^Running for 0:\d\d/)).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByText('You cancelled this one.')).toBeVisible()
 })

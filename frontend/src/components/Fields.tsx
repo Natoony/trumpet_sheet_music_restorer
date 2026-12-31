@@ -1,4 +1,4 @@
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
 
 interface Common {
   label: string
@@ -40,5 +40,30 @@ export function Check({ label, hint, ...input }: Common & InputHTMLAttributes<HT
         {hint && <span className="block text-[0.9375rem] leading-snug text-ink-soft">{hint}</span>}
       </span>
     </label>
+  )
+}
+
+/** Keeps the typed text apart from the tempo, so nothing changes after every digit. */
+export function Tempo({ bpm, hint, onChange }: { bpm: number; hint: string; onChange: (bpm: number) => void }) {
+  const [text, setText] = useState(String(bpm))
+  useEffect(() => setText(String(bpm)), [bpm])
+  const commit = () => {
+    const wanted = Math.round(Number(text))
+    if (wanted >= 30 && wanted <= 300 && wanted !== bpm) onChange(wanted)
+    setText(String(bpm))
+  }
+  return (
+    <Field
+      label="Tempo"
+      hint={hint}
+      type="number"
+      inputMode="numeric"
+      min={30}
+      max={300}
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => event.key === 'Enter' && commit()}
+    />
   )
 }

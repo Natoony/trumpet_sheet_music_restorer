@@ -10,9 +10,12 @@
     @apply bg-paper font-sans text-base leading-relaxed text-ink antialiased;
     -webkit-tap-highlight-color: transparent;
   }
+  ::selection {
+    @apply bg-brass text-sheet;
+  }
   h1,
   h2 {
-    @apply font-serif font-semibold tracking-tight;
+    @apply font-serif font-semibold;
     text-wrap: balance;
   }
   h1 {
@@ -35,20 +38,21 @@
   .btn {
     @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded border border-transparent px-5 py-2.5 text-[0.9375rem] font-semibold leading-tight transition-colors;
   }
-  .btn:disabled {
-    @apply cursor-not-allowed opacity-50;
+  .btn:disabled,
+  .btn:has(input:disabled) {
+    @apply pointer-events-none opacity-50;
   }
   .btn-primary {
-    @apply bg-brass text-sheet enabled:hover:bg-brass-deep;
-  }
-  a.btn-primary:hover {
-    @apply bg-brass-deep;
+    @apply bg-brass text-sheet hover:bg-brass-deep;
   }
   .btn-secondary {
     @apply border-line bg-sheet text-ink hover:border-brass;
   }
   .btn-quiet {
     @apply px-3 text-brass-deep hover:bg-brass-pale;
+  }
+  .btn[aria-pressed='true'] {
+    @apply border-brass bg-brass-pale text-brass-deep;
   }
   .link {
     @apply font-semibold text-brass-deep underline decoration-brass/40 underline-offset-4 hover:decoration-brass;
@@ -67,6 +71,10 @@
   .picker {
     @apply appearance-none pr-10;
     background: #fffdf8 url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%234E5D55' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3e%3c/svg%3e") right 0.75rem center / 1.25rem no-repeat;
+  }
+  .field::-webkit-search-cancel-button {
+    @apply h-5 w-5 cursor-pointer appearance-none;
+    background: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%234E5D55' stroke-linecap='round' stroke-width='1.5' d='m6 6 8 8m0-8-8 8'/%3e%3c/svg%3e") center / contain no-repeat;
   }
   .check {
     @apply flex min-h-[44px] cursor-pointer items-start gap-3 py-2.5;

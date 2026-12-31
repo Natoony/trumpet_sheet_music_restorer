@@ -55,7 +55,7 @@ except ImportError:  # older PyMuPDF only has the fitz module name
     import fitz
 import numpy as np
 
-from score_builder import build_score
+from score_builder import CannotRead, build_score
 
 # Configure clear, informative logging
 logging.basicConfig(
@@ -63,6 +63,10 @@ logging.basicConfig(
     format="[%(levelname)s] %(message)s",
 )
 logger = logging.getLogger("sheet_music_restorer")
+
+MAX_PAGES = 30  # reading takes minutes a page
+MAX_PIXELS = 100_000_000  # a page; A3 at 600 DPI is 70 million
+UNREADABLE_PAGE = "The app could not read this page. That can happen even when the photo is clear."
 
 
 # ---------------------------------------------------------------------------
@@ -81,48 +85,58 @@ def load_input_pages(
     resolution-normalized grayscale PNG ready for restoration.
     """
     if not input_path.exists():
-        raise FileNotFoundError(f"Input file not found: {input_path}")
-
-    raw_images: List[np.ndarray] = []
-    suffix = input_path.suffix.lower()
-
-    if suffix == ".pdf":
-        logger.info(f"Rasterizing PDF at {dpi} DPI for maximum notation clarity...")
-        doc = fitz.open(str(input_path))
-        if len(doc) == 0:
-            raise ValueError("The provided PDF contains zero pages.")
-        for page_idx, page in enumerate(doc):
-            pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
-            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-                pix.height, pix.width
-            )
-            raw_images.append(img)
-            logger.info(f"  Loaded PDF page {page_idx + 1}/{len(doc)} ({pix.width}x{pix.height} px)")
-    else:
-        img = cv2.imread(str(input_path), cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            raise ValueError(f"Unsupported or unreadable image file: {input_path}")
-        raw_images.append(img)
-        logger.info(f"Loaded image ({img.shape[1]}x{img.shape[0]} px)")
+        raise FileNotFoundError("The uploaded file could not be found.")
 
     saved_paths: List[Path] = []
-    for idx, img in enumerate(raw_images):
+
+    def save(img: np.ndarray) -> None:
         h, w = img.shape[:2]
         # Upscale low-resolution screenshots/photos so staff lines & flags are crisp
-        if w < min_width:
-            scale = min_width / float(w)
-            new_w = int(round(w * scale))
-            new_h = int(round(h * scale))
+        scale = max(min_width / float(w), 1)
+        if h * w * scale * scale > MAX_PIXELS:
+            raise CannotRead(f"Page {len(saved_paths) + 1} is too large, or too tall and narrow, to read.")
+        if scale > 1:
+            new_w, new_h = int(round(w * scale)), int(round(h * scale))
             logger.info(
-                f"  Page {idx + 1}: Upscaling from {w}x{h} to {new_w}x{new_h} (Lanczos4) for OMR precision..."
+                f"  Page {len(saved_paths) + 1}: Upscaling from {w}x{h} to {new_w}x{new_h} (Lanczos4) for OMR precision..."
             )
             img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
 
-        out_path = work_dir / f"step0_raw_page_{idx + 1:03d}.png"
+        out_path = work_dir / f"step0_raw_page_{len(saved_paths) + 1:03d}.png"
         cv2.imwrite(str(out_path), img)
         if debug_dir:
             cv2.imwrite(str(debug_dir / out_path.name), img)
         saved_paths.append(out_path)
+
+    suffix = input_path.suffix.lower()
+
+    if suffix == ".pdf":
+        logger.info(f"Rasterizing PDF at {dpi} DPI for maximum notation clarity...")
+        try:
+            doc = fitz.open(str(input_path))
+        except Exception as exc:  # its message names the file's place on the server
+            raise CannotRead("This PDF could not be opened. It may be damaged.") from exc
+        if len(doc) == 0:
+            raise CannotRead("This PDF has no pages.")
+        if len(doc) > MAX_PAGES:
+            raise CannotRead(
+                f"This PDF has {len(doc)} pages. At most {MAX_PAGES} can be read at once, so please split it."
+            )
+        for page_idx, page in enumerate(doc):
+            if page.rect.width * page.rect.height * (dpi / 72) ** 2 > MAX_PIXELS:
+                raise CannotRead(f"Page {page_idx + 1} of this PDF is too large to read.")
+            pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width
+            )
+            logger.info(f"  Loaded PDF page {page_idx + 1}/{len(doc)} ({pix.width}x{pix.height} px)")
+            save(img)
+    else:
+        img = cv2.imread(str(input_path), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise CannotRead("This image could not be opened. Try a JPG, PNG or PDF.")
+        logger.info(f"Loaded image ({img.shape[1]}x{img.shape[0]} px)")
+        save(img)
 
     return saved_paths
 
@@ -359,7 +373,7 @@ def preprocess_page(
     logger.info(f"Restoring page {page_idx + 1}...")
     img = cv2.imread(str(raw_img_path), cv2.IMREAD_GRAYSCALE)
     if img is None:
-        raise RuntimeError(f"Failed to read intermediate page image: {raw_img_path}")
+        raise RuntimeError(f"Page {page_idx + 1} could not be opened after it was prepared.")
 
     if do_deskew:
         img = precision_deskew(img)
@@ -412,7 +426,7 @@ def _oemer_python_hint() -> str:
     version = ".".join(str(part) for part in sys.version_info[:3])
     return (
         f"oemer is not installed and cannot be installed on Python {version} "
-        f"(running: {sys.executable}): its engine (onnxruntime) has no package for Python 3.15 yet "
+        "because its engine (onnxruntime) has no package for Python 3.15 yet "
         "(it supports 3.11 to 3.14).\n"
         "Use one of these fixes:\n"
         "  1. Start the app with Python 3.12 or 3.14 instead: `py -3.14 app.py` or `py -3.12 app.py`, "
@@ -473,8 +487,8 @@ def resolve_omr_engine(requested: str, audiveris_bin: str) -> str:
             raise EnvironmentError(str(exc)) from exc
         version = ".".join(str(part) for part in sys.version_info[:3])
         raise EnvironmentError(
-            f"No OMR engine found! oemer is not installed for this Python {version} "
-            f"({sys.executable}), and Audiveris was not found.\n"
+            f"No OMR engine found! oemer is not installed for this Python {version}, "
+            "and Audiveris was not found.\n"
             "Install oemer in this Python with `python -m pip install oemer` "
             "(use Python 3.11 to 3.14), or install Audiveris and set its path in the "
             "sidebar under Advanced / tool paths."
@@ -533,10 +547,7 @@ def run_omr_on_page(
         logger.info(f"Running oemer on {img_path.name} (this can take a few minutes per page)...")
         readings = run_oemer(img_path, page_out)
         if not readings:
-            raise RuntimeError(
-                "oemer could not read this page. The terminal shows its error. Try a "
-                "sharper scan, or install Audiveris and select it as the OMR engine."
-            )
+            raise CannotRead(UNREADABLE_PAGE)
         return readings
 
     elif engine == "audiveris":
@@ -549,11 +560,14 @@ def run_omr_on_page(
             str(page_out),
             str(img_path),
         ]
-        subprocess.run(cmd, check=True)
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise CannotRead(UNREADABLE_PAGE) from exc
 
         candidates = list(page_out.rglob("*.mxl")) + list(page_out.rglob("*.musicxml"))
         if not candidates:
-            raise FileNotFoundError(f"Audiveris produced no MusicXML/MXL output in {page_out}")
+            raise CannotRead(UNREADABLE_PAGE)
         return [candidates[0]]
 
     else:
@@ -592,7 +606,7 @@ def read_page_with_omr(
     for image in images:
         try:
             readings.extend(run_omr_on_page(image, omr_dir, engine, audiveris_bin))
-        except (RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as exc:
+        except (CannotRead, RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as exc:
             failure = exc
     if not readings:
         raise failure
@@ -608,7 +622,7 @@ def find_musescore_executable(user_supplied: Optional[str]) -> str:
     if user_supplied:
         if shutil.which(user_supplied) or Path(user_supplied).exists():
             return user_supplied
-        raise FileNotFoundError(f"Specified MuseScore executable not found: {user_supplied}")
+        raise FileNotFoundError("The MuseScore path in the settings does not lead to a program.")
 
     candidates = [
         "mscore",
@@ -650,7 +664,7 @@ def engrave_pdf(xml_path: Path, pdf_output: Path, musescore_bin: str) -> Path:
     cmd = [musescore_bin, str(xml_path), "-o", str(pdf_output)]
     subprocess.run(cmd, check=True, timeout=120)
     if not pdf_output.exists():
-        raise RuntimeError(f"MuseScore finished without creating output PDF: {pdf_output}")
+        raise RuntimeError("MuseScore finished without making a PDF.")
     return pdf_output
 
 

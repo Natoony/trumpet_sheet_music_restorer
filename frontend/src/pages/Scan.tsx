@@ -20,6 +20,9 @@ const KEYS = [
 const TIMES = ['4/4', '3/4', '2/4', '2/2', '6/8', '3/8', '12/8', '5/4', '7/8']
 const WRITTEN_FOR = 'written-for' // remembered on this device, because most people scan for one instrument
 
+const fileSize = (bytes: number) =>
+  bytes < 100_000 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+
 export function Scan() {
   const user = useSession((s) => s.user)
   const navigate = useNavigate()
@@ -123,7 +126,7 @@ export function Scan() {
               <div className="min-w-0">
                 <p className="truncate font-serif text-lg font-semibold">{upload.file.name}</p>
                 <p className="text-ink-soft">
-                  {(upload.file.size / 1024 / 1024).toFixed(1)} MB{upload.kind === 'audio' && ', recording'}
+                  {fileSize(upload.file.size)}{upload.kind === 'audio' && ', recording'}
                 </p>
               </div>
             </div>
