@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   simulator:
-    runs-on: xcode-27 # a standard runner, free for public repositories
+    # A standard runner, free for public repositories. A simulator on xcode-27 overloads the machine
+    # for 15 minutes or more: https://github.com/actions/runner-images/issues/15553
+    runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
@@ -60,14 +62,19 @@ jobs:
             | tee build.log | grep -E '^(/.*(error|warning):|\*\*)' \
             || { grep -E 'error:' build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
 
-      # What went wrong is written as annotations, which can be read without signing in.
-      - name: Use it in the simulator
-        timeout-minutes: 40
+      - name: Start the simulator
+        timeout-minutes: 15
         run: |
           device=$(xcrun simctl list devices available -j \
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
-          echo "::notice title=Simulator::started after ${SECONDS}s"
+          echo "::notice title=Simulator::$(xcrun simctl list devices booted | grep iPhone | xargs), started after ${SECONDS}s, load $(sysctl -n vm.loadavg)"
+
+      # What went wrong is written as annotations, which can be read without signing in.
+      - name: Use it in the simulator
+        timeout-minutes: 25
+        run: |
           xcodebuild test-without-building \
             -project ios/App/App.xcodeproj -scheme App -destination "id=$device" \
             -derivedDataPath build -resultBundlePath result.xcresult > test.log 2>&1 || failed=1
