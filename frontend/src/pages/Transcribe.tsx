@@ -252,11 +252,6 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
         </div>
         <button className="btn btn-quiet" onClick={leave}>New recording</button>
       </div>
-      <div className="mt-5 flex flex-wrap gap-3">
-        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!events.length}>Save PDF</button>
-        <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!events.length}>Save MusicXML</button>
-        <button className="btn btn-secondary" onClick={() => save('mid')} disabled={!events.length}>Save MIDI</button>
-      </div>
       <div className="mt-6 max-w-sm">
         <InstrumentPicker
           label="Show for"
@@ -264,6 +259,11 @@ function Editor({ take, onLeave }: { take: Take; onLeave: () => void }) {
           onChange={(id) => setInstrument(instrumentOf(id)!)}
           hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
         />
+      </div>
+      <div className="mt-5 flex flex-wrap gap-3">
+        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!events.length}>Save PDF</button>
+        <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!events.length}>Save MusicXML</button>
+        <button className="btn btn-secondary" onClick={() => save('mid')} disabled={!events.length}>Save MIDI</button>
       </div>
       <div className="mt-5 space-y-5">
         {error && <Notice>{error}</Notice>}

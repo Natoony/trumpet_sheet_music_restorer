@@ -30,6 +30,10 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
   const families = [...new Set(found.map((i) => i.family))]
   const optionId = (instrument?: Instrument) => instrument && `${id}-${instrument.id}`
 
+  // Brings the whole list on screen when it opens near the bottom, clear of the tab bar.
+  useEffect(() => {
+    if (open) list.current?.scrollIntoView({ block: 'nearest' })
+  }, [open])
   useEffect(() => {
     if (open) list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
   }, [open, active])
@@ -87,7 +91,7 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
           id={`${id}-list`}
           role="listbox"
           aria-label={label}
-          className="absolute inset-x-0 z-20 mt-1 max-h-72 overflow-y-auto rounded border border-line bg-sheet py-1 shadow-sheet"
+          className="absolute inset-x-0 z-20 mt-1 max-h-72 scroll-mb-24 sm:scroll-mb-4 overflow-y-auto rounded border border-line bg-sheet py-1 shadow-sheet"
           onMouseDown={(event) => event.preventDefault()} // keeps the field focused, so a tap counts before the list closes
         >
           {!found.length && <p className="px-3.5 py-2.5 text-ink-soft">No instrument matches “{search}”.</p>}

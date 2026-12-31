@@ -154,6 +154,8 @@ def test_left_out_chord_notes_are_reported(scan):
 
 
 def test_notes_out_of_range_are_flagged_and_kept(scan):
+    high = Part(scan(page("C5 D5 E5 F5", 0)), "baritone-sax")  # A6 and up
+    assert [note["note"] for note in high.out_of_range()] == ["A6", "B6", "C♯7", "D7"]
     part = Part(scan(page("C2 C5 D5 E5", 0)), "flute")
     assert part.out_of_range() == [{"bar": "1", "note": "C2"}]
     assert read(part.xml())[0] == "C2 C5 D5 E5"

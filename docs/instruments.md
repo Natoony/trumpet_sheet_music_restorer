@@ -11,7 +11,8 @@ imports it. Each entry has:
 | `range` | Lowest and highest note it reads, as MIDI numbers |
 | `program` | General MIDI sound, counted from 1 |
 
-Transpositions, clefs and ranges come from MuseScore's instrument list, with its professional ranges. The tests compare
+Transpositions, clefs and ranges come from MuseScore's instrument list, with its professional ranges. Saxophones stop at F6, the top of its
+amateur range, because the notes above need special technique. The tests compare
 the transpositions with music21.
 
 ## Who does what
