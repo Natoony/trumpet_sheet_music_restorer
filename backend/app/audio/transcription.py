@@ -224,7 +224,10 @@ def segment_notes_from_pitch(
     starts = [float(time[valid][0]), *pitch_changes(time, frequency, valid)]
     if onset_times and onset_times[0] <= starts[0]:
         starts.pop(0)
-    onset_times = sorted([t for t in onset_times if all(abs(t - s) > near for s in starts)] + starts)
+    apart = [t for t in onset_times if all(abs(t - s) > near for s in starts)]
+    # The pitch settles a moment after the note begins, so the onset gives the better time.
+    exact = [min((t for t in onset_times if abs(t - s) <= near), key=lambda t: abs(t - s), default=s) for s in starts]
+    onset_times = sorted({*apart, *exact})
 
     # Add end time
     end_time = time[-1]
