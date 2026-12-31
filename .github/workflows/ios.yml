@@ -1,11 +1,11 @@
-# Compiles the iOS app for the simulator, starts it and takes a screenshot.
-# Nothing is signed, so the result cannot be installed on a phone.
+# Compiles the iOS app, uses it in the simulator against a test server, and keeps screenshots.
+# It is signed for the build machine only, so the result cannot be installed on a phone.
 name: iOS build
 
 on:
   push:
-    branches: [web-and-ios]
-    paths: [frontend/**, .github/**]
+    branches: [web-and-ios, ios-app]
+    paths: [frontend/**, backend/app/**, "instruments.*", .github/**]
   workflow_dispatch:
 
 permissions:
@@ -17,8 +17,10 @@ concurrency:
 
 jobs:
   simulator:
-    runs-on: xcode-27 # a standard runner, free for public repositories
-    timeout-minutes: 30
+    # A standard runner, free for public repositories. A simulator on xcode-27 overloads the machine
+    # for 15 minutes or more: https://github.com/actions/runner-images/issues/15553
+    runs-on: macos-26
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: frontend
@@ -34,47 +36,60 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build:ios
+        env:
+          VITE_SERVER_URL: http://localhost:8100
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Start the test server
+        run: |
+          grep -iE '^(fastapi|uvicorn|pydantic|pydantic-settings|python-multipart|python-jose|passlib|email-validator|python-dotenv|sqlalchemy|aiosqlite|boto3|celery|structlog|prometheus-client|sentry-sdk|defusedxml|slowapi|filetype)(\[|==)' ../backend/requirements.txt > server.txt
+          pip install -q greenlet -r server.txt
+          nohup python e2e/server.py 8100 > server.log 2>&1 &
+          curl -s --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8100/healthz \
+            || { tail -5 server.log | sed 's/^/::error title=Server::/'; exit 1; }
+
+      # Signed for this Mac only: without any signature the simulator has no keychain.
       - name: Compile
         run: |
           set -o pipefail
           xcodebuild -version
-          xcodebuild build \
+          xcodebuild build-for-testing \
             -project ios/App/App.xcodeproj -scheme App -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build CODE_SIGN_IDENTITY=- \
             | tee build.log | grep -E '^(/.*(error|warning):|\*\*)' \
             || { grep -E 'error:' build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
 
-      - name: Build the screenshot reader
-        run: |
-          swiftc ../.github/scripts/find-text.swift -o find-text 2> reader.log \
-            || { grep 'error:' reader.log | head -5 | sed 's/^/::error::/'; exit 1; }
-
-      # What went wrong is written as annotations, which can be read without signing in.
-      - name: Start it in the simulator
+      - name: Start the simulator
         timeout-minutes: 15
         run: |
           device=$(xcrun simctl list devices available -j \
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
-          echo "::notice title=Simulator::started after ${SECONDS}s"
-          xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/App.app
-          xcrun simctl launch "$device" com.natoony.trumpetrestorer
-          for attempt in 1 2 3 4 5 6; do
-            sleep 10
-            xcrun simctl io "$device" screenshot screenshot.png
-            ./find-text screenshot.png "Create an account" > seen.txt 2>&1 && { echo "::notice title=On the screen::$(tr '\n' ' ' < seen.txt)"; exit 0; }
-          done
-          echo "::error title=The first screen did not appear::$(tr '\n' ' ' < seen.txt | cut -c1-1500)"
-          xcrun simctl spawn "$device" log show --last 3m --style compact --predicate 'process == "App"' \
-            | grep -iE 'error|exception|fail|JS' | tail -8 | cut -c1-600 | sed 's/^/::error title=App log::/'
-          exit 1
+          echo "::notice title=Simulator::$(xcrun simctl list devices booted | grep iPhone | xargs), started after ${SECONDS}s, load $(sysctl -n vm.loadavg)"
+
+      # What went wrong is written as annotations, which can be read without signing in.
+      - name: Use it in the simulator
+        timeout-minutes: 25
+        run: |
+          xcodebuild test-without-building \
+            -project ios/App/App.xcodeproj -scheme App -destination "id=$device" \
+            -derivedDataPath build -resultBundlePath result.xcresult > test.log 2>&1 || failed=1
+          grep -E "^Test Case .*(passed|failed)" test.log | sed 's/^/::notice title=Test::/'
+          grep -E 'error:' test.log | sort -u | head -8 | cut -c1-1500 | sed 's/^/::error title=Test::/'
+          xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots || true
+          exit ${failed:-0}
 
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: simulator-screenshot
-          path: frontend/screenshot.png
+          name: simulator-screenshots
+          path: |
+            frontend/screenshots
+            frontend/server.log
+            frontend/test.log
           if-no-files-found: ignore
           retention-days: 14
