@@ -46,22 +46,32 @@ jobs:
             | tee build.log | grep -E '^(/.*(error|warning):|\*\*)' \
             || { grep -E 'error:' build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
 
+      - name: Build the screenshot reader
+        run: |
+          swiftc ../.github/scripts/find-text.swift -o find-text 2> reader.log \
+            || { grep 'error:' reader.log | head -5 | sed 's/^/::error::/'; exit 1; }
+
+      # What went wrong is written as annotations, which can be read without signing in.
       - name: Start it in the simulator
+        timeout-minutes: 15
         run: |
           device=$(xcrun simctl list devices available -j \
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
+          echo "::notice title=Simulator::started after ${SECONDS}s"
           xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/App.app
           xcrun simctl launch "$device" com.natoony.trumpetrestorer
           for attempt in 1 2 3 4 5 6; do
             sleep 10
             xcrun simctl io "$device" screenshot screenshot.png
-            swift ../.github/scripts/find-text.swift screenshot.png "Create an account" && exit 0
+            ./find-text screenshot.png "Create an account" > seen.txt 2>&1 && { echo "::notice title=On the screen::$(tr '\n' ' ' < seen.txt)"; exit 0; }
           done
-          echo '::error::The first screen did not appear'
+          echo "::error title=The first screen did not appear::$(tr '\n' ' ' < seen.txt | cut -c1-1500)"
+          xcrun simctl spawn "$device" log show --last 3m --style compact --predicate 'process == "App"' \
+            | grep -iE 'error|exception|fail|JS' | tail -8 | cut -c1-600 | sed 's/^/::error title=App log::/'
           exit 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: simulator-screenshot
