@@ -7,16 +7,17 @@ Measures accuracy against a score you have corrected by hand.
 import difflib
 import sys
 
+from instruments import INSTRUMENTS
 from score_builder import midi_number, read_page, single_line
 
 
 def bars(path):
     """A score as bars of (MIDI pitch or None for a rest, length in quarter notes)."""
-    quiet = lambda message: None
+    quiet = lambda message, bar=None: None
     return [
         tuple((midi_number(*n["pitch"]) if n["pitch"] else None, n["duration"])
-              for n in single_line(m, 0, warn=quiet) if not n["grace"])
-        for m in read_page(path, 1, warn=quiet)
+              for n in single_line(m) if not n["grace"])
+        for m in read_page(path, 1, INSTRUMENTS["concert"], quiet)
     ]
 
 
