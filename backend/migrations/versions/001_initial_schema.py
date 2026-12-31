@@ -17,6 +17,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # The app makes these same tables itself when it starts on an empty database. Keep them and their data.
+    if not op.get_context().as_sql and sa.inspect(op.get_bind()).has_table('users'):
+        return
+
     # Users table
     op.create_table(
         'users',
