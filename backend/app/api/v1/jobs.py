@@ -13,6 +13,7 @@ from fastapi import (
     Form,
     HTTPException,
     Request,
+    Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -33,6 +34,7 @@ from app.config import settings
 from app.limiter import limiter
 from app.models.job import Correction, Job, JobStatus, JobType
 from app.models.user import User
+from app.pipelines.score_rebuilder import INSTRUMENTS, Part, engrave
 from app.schemas.job import (
     AudioProcessingOptions,
     ImageProcessingOptions,
@@ -41,13 +43,17 @@ from app.schemas.job import (
     JobProgressUpdate,
     JobListParams,
     JobListResponse,
+    PartDetail,
 )
 from app.utils.logging import get_logger
-from app.utils.storage import get_file_url, get_storage, save_upload_file
+from app.utils.storage import get_storage, save_upload_file
 from app.workers.runner import dispatch, revoke
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 logger = get_logger(__name__)
+
+# Each MuseScore uses a processor and a few hundred MB, so two run at a time.
+engraving = asyncio.Semaphore(2)
 
 # Hybrid jobs have no pipeline yet, so they are refused.
 OPTIONS_BY_TYPE = {
@@ -140,7 +146,7 @@ async def create_job(
 
     logger.info("Job created", job_id=str(job.id), job_type=job_type.value, user_id=user.id)
 
-    return await _job_to_detail(job, db)
+    return _job_to_detail(job)
 
 
 @router.get("", response_model=JobListResponse)
@@ -204,7 +210,7 @@ async def get_job(
             detail="Not authorized to view this job",
         )
 
-    return await _job_to_detail(job, db)
+    return _job_to_detail(job)
 
 
 @router.websocket("/{job_id}/ws")
@@ -281,64 +287,42 @@ async def cancel_job(
     return {"message": "Job cancelled"}
 
 
-@router.get("/{job_id}/download/pdf")
-async def download_pdf(
+@router.get("/{job_id}/parts/{instrument}", response_model=PartDetail)
+async def get_part(
     job_id: uuid.UUID,
+    instrument: str,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Get signed URL for PDF download."""
-    job = await db.get(Job, job_id)
-    if not job or not job.output_pdf_storage_key:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="PDF not found",
-        )
-
-    if job.user_id != user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized",
-        )
-
-    url = await get_file_url(job.output_pdf_storage_key)
-    if not url:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not generate download URL",
-        )
-
-    return {"url": url, "filename": f"{_title(job)}.pdf"}
+) -> PartDetail:
+    """What to look out for when the score is shown for this instrument."""
+    _, part = await _load_part(job_id, instrument, user, db)
+    return PartDetail(out_of_range=part.out_of_range(), to_check=part.to_check())
 
 
-@router.get("/{job_id}/download/xml")
-async def download_xml(
+@router.get("/{job_id}/parts/{instrument}/xml")
+async def get_part_xml(
     job_id: uuid.UUID,
+    instrument: str,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Get signed URL for MusicXML download."""
-    job = await db.get(Job, job_id)
-    if not job or not job.output_xml_storage_key:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="MusicXML not found",
-        )
+) -> Response:
+    _, part = await _load_part(job_id, instrument, user, db)
+    return Response(part.xml(), media_type="application/vnd.recordare.musicxml+xml")
 
-    if job.user_id != user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized",
-        )
 
-    url = await get_file_url(job.output_xml_storage_key)
-    if not url:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not generate download URL",
-        )
-
-    return {"url": url, "filename": f"{_title(job)}.musicxml"}
+@router.get("/{job_id}/parts/{instrument}/pdf")
+async def get_part_pdf(
+    job_id: uuid.UUID,
+    instrument: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    job, part = await _load_part(job_id, instrument, user, db)
+    pdf = await get_storage().get(job.output_pdf_storage_key) if part.is_saved_as_is else None
+    if pdf is None:
+        async with engraving:
+            pdf = await asyncio.to_thread(engrave, part.xml())
+    return Response(pdf, media_type="application/pdf")
 
 
 @router.delete("/{job_id}")
@@ -380,6 +364,18 @@ async def delete_files(keys: list[str]) -> None:
         await get_storage().delete(key)
 
 
+async def _load_part(job_id: uuid.UUID, instrument: str, user: User, db: AsyncSession) -> tuple[Job, Part]:
+    job = await db.get(Job, job_id)
+    if not job or job.user_id != user.id or not job.output_xml_storage_key:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Score not found")
+    if instrument not in INSTRUMENTS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown instrument")
+    saved = await get_storage().get(job.output_xml_storage_key)
+    if saved is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The files of this score are gone")
+    return job, Part(saved, instrument)
+
+
 def _title(job: Job) -> str:
     return job.options.get("title") or PurePosixPath(job.original_filename).stem.replace("_", " ")
 
@@ -401,14 +397,7 @@ def _job_to_response(job: Job) -> JobResponse:
     )
 
 
-async def _job_to_detail(job: Job, db: AsyncSession) -> JobDetail:
-    pdf_url = None
-    xml_url = None
-    if job.output_pdf_storage_key:
-        pdf_url = await get_file_url(job.output_pdf_storage_key)
-    if job.output_xml_storage_key:
-        xml_url = await get_file_url(job.output_xml_storage_key)
-
+def _job_to_detail(job: Job) -> JobDetail:
     return JobDetail(
         **_job_to_response(job).model_dump(),
         options=job.options,
@@ -416,8 +405,6 @@ async def _job_to_detail(job: Job, db: AsyncSession) -> JobDetail:
         original_content_type=job.original_content_type,
         steps_completed=job.steps_completed,
         logs=job.logs,
-        output_pdf_url=pdf_url,
-        output_xml_url=xml_url,
         omr_engine_used=job.omr_engine_used,
         audio_engine_used=job.audio_engine_used,
     )

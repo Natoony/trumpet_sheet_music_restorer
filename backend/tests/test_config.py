@@ -12,7 +12,7 @@ def test_settings_load():
         DATABASE_URL: str = "sqlite+aiosqlite:///test.db"
 
     settings = TestSettings()
-    assert settings.APP_NAME == "Trumpet Sheet Music Restorer"
+    assert settings.APP_NAME == "Sheet Music Restorer"
     assert settings.ALGORITHM == "HS256"
     assert settings.ACCESS_TOKEN_EXPIRE_MINUTES == 15
 

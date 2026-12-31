@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.job import JobStatus, JobType
+from app.pipelines.score_rebuilder import INSTRUMENTS
 
 
 class ImageProcessingOptions(BaseModel):
@@ -21,10 +22,17 @@ class ImageProcessingOptions(BaseModel):
     engine_choice: str = Field(default="auto", pattern="^(auto|oemer|audiveris)$")
     override_key: Optional[str] = None
     override_time: Optional[str] = None
-    transpose_semitones: int = Field(default=0, ge=-24, le=24)
+    written_for: str = "concert"  # the instrument the page was written for
     mark_cutoffs: bool = False
     title: Optional[str] = None
     composer: Optional[str] = None
+
+    @field_validator("written_for")
+    @classmethod
+    def validate_instrument(cls, v: str) -> str:
+        if v not in INSTRUMENTS:
+            raise ValueError(f"Unknown instrument: {v}")
+        return v
 
     @field_validator("override_key")
     @classmethod
@@ -63,7 +71,6 @@ class AudioProcessingOptions(BaseModel):
     tempo_hint_bpm: Optional[float] = Field(default=None, ge=40, le=240)
     time_signature_hint: Optional[str] = None
     key_signature_hint: Optional[str] = None
-    transpose_semitones: int = Field(default=0, ge=-24, le=24)
     title: Optional[str] = None
     composer: Optional[str] = None
 
@@ -123,10 +130,25 @@ class JobDetail(JobResponse):
     original_content_type: str
     steps_completed: List[str]
     logs: List[str]
-    output_pdf_url: Optional[str] = None
-    output_xml_url: Optional[str] = None
     omr_engine_used: Optional[str] = None
     audio_engine_used: Optional[str] = None
+
+
+class NoteOutOfRange(BaseModel):
+    bar: str
+    note: str
+
+
+class BarsToCheck(BaseModel):
+    text: str
+    bars: List[int]
+
+
+class PartDetail(BaseModel):
+    """What to look out for in a finished score, shown for one instrument."""
+
+    out_of_range: List[NoteOutOfRange]
+    to_check: List[BarsToCheck]
 
 
 class JobProgressUpdate(BaseModel):

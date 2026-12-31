@@ -1,4 +1,4 @@
-"""Image processing pipeline - wraps the existing restore_trumpet_score logic."""
+"""Image processing pipeline - wraps the existing page reader."""
 
 import logging
 import tempfile
@@ -6,16 +6,13 @@ from pathlib import Path
 from typing import Awaitable, Callable, List, Optional
 
 from app.config import settings
+from app.pipelines.score_rebuilder import engrave, rebuild_score
 from app.utils.logging import get_logger
+
+import restore_score as rts
 
 logger = get_logger(__name__)
 
-# Import the existing pipeline functions
-# We'll adapt restore_trumpet_score.py to work as a library
-import sys
-sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
-
-import restore_trumpet_score as rts
 
 
 async def run_image_pipeline(
@@ -47,7 +44,7 @@ async def run_image_pipeline(
     engine_choice = options.get("engine_choice", "auto")
     override_key = options.get("override_key")
     override_time = options.get("override_time")
-    transpose_semitones = options.get("transpose_semitones", 0)
+    written_for = options.get("written_for", "concert")
     mark_cutoffs = options.get("mark_cutoffs", False)
     thorough = options.get("thorough", True)  # Default to thorough mode
     title = options.get("title")
@@ -117,32 +114,21 @@ async def run_image_pipeline(
             xml_pages.append(readings)
 
         # Step 3: Reconstruct score using score_builder
-        await log_step("reconstruct", 75, "Reconstructing B-flat Trumpet score...")
-        stem = input_path.stem
-        final_xml_path = work_dir / f"{stem}_trumpet.musicxml"
-        final_pdf_path = work_dir / f"{stem}_trumpet_restored.pdf"
-
-        score_title = title.strip() if title else stem.replace("_", " ").title()
-
-        rts.reconstruct_trumpet_score(
+        await log_step("reconstruct", 75, "Putting the score together")
+        xml_bytes = rebuild_score(
+            work_dir,
             xml_paths=xml_pages,
-            output_xml_path=final_xml_path,
-            title=score_title,
+            title=title.strip() if title else input_path.stem.replace("_", " ").title(),
             composer=composer.strip() if composer and composer.strip() else None,
             override_key=override_key,
             override_time=override_time,
-            transpose_semitones=transpose_semitones,
+            written_for=written_for,
             mark_cutoffs=mark_cutoffs,
         )
 
         # Step 4: Engrave PDF
         await log_step("engrave", 90, "Engraving printable PDF with MuseScore...")
-        musescore_bin = rts.find_musescore_executable(settings.MUSESCORE_PATH)
-        rts.engrave_pdf(final_xml_path, final_pdf_path, musescore_bin)
-
-        # Read outputs
-        pdf_bytes = final_pdf_path.read_bytes()
-        xml_bytes = final_xml_path.read_bytes()
+        pdf_bytes = engrave(xml_bytes)
 
         await log_step("complete", 100, "Pipeline completed successfully")
 

@@ -88,7 +88,7 @@ The browser tests start their own server with an empty database. Set `PYTHON` to
 | `frontend/src/lib/scribe` | Finding notes in a recording, drawing and editing the score |
 | `frontend/ios` | The Xcode project |
 | `backend/app` | Accounts, uploads and jobs |
-| `restore_trumpet_score.py`, `score_builder.py` | Cleaning, reading and rebuilding a page. Also works from the command line |
+| `restore_score.py`, `score_builder.py` | Cleaning, reading and rebuilding a page. Also works from the command line |
 | `app.py` | An older Streamlit screen for the same scanner |
 
 More: [how it fits together](ARCHITECTURE.md), [the design](DESIGN.md), [Python versions](PYTHON_VERSION_REQUIREMENTS.md).

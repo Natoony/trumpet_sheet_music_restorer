@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     )
 
     # App
-    APP_NAME: str = "Trumpet Sheet Music Restorer"
+    APP_NAME: str = "Sheet Music Restorer"
     APP_VERSION: str = "2.0.0"
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
@@ -54,7 +54,6 @@ class Settings(BaseSettings):
     S3_SECRET_KEY: Optional[str] = None
     S3_BUCKET: str = "trumpet-restorer"
     S3_REGION: str = "us-east-1"
-    S3_PUBLIC_URL: Optional[str] = None
     FILE_TTL_HOURS: int = 24
     MAX_UPLOAD_SIZE_MB: int = 100
 
@@ -96,7 +95,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: Optional[str] = None
     SMTP_PASSWORD: Optional[str] = None
-    EMAIL_FROM: str = "noreply@trumpetrestorer.com"
+    EMAIL_FROM: str = "noreply@example.com"
 
     # Sentry
     SENTRY_DSN: Optional[str] = None

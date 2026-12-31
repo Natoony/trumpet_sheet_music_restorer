@@ -10,7 +10,7 @@ setup_logging()
 logger = get_logger(__name__)
 
 celery_app = Celery(
-    "trumpet_restorer",
+    "sheet_music_restorer",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
     include=[

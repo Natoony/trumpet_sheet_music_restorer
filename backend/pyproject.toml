@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "trumpet-restorer"
+name = "sheet-music-restorer"
 version = "2.0.0"
-description = "Transform any musical input into pristine B-flat trumpet sheet music"
+description = "Reads worn sheet music and recordings, and writes them out for any instrument"
 readme = "../README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}

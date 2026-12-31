@@ -8,14 +8,11 @@ from typing import Callable, Awaitable, Optional
 from app.config import settings
 from app.audio.transcription import transcribe_audio_file
 from app.audio.quantization import transcription_to_musicxml
-from app.pipelines.score_rebuilder import rebuild_trumpet_score
+from app.pipelines.score_rebuilder import engrave, rebuild_score
 from app.utils.logging import get_logger
 from app.utils.storage import get_storage
 
 logger = get_logger(__name__)
-
-# A recording is at concert pitch. A B-flat trumpet part is written a whole tone higher.
-CONCERT_TO_TRUMPET = 2
 
 
 async def run_audio_pipeline(
@@ -47,7 +44,6 @@ async def run_audio_pipeline(
     tempo_hint_bpm = options.get("tempo_hint_bpm")
     time_signature_hint = options.get("time_signature_hint")
     key_signature_hint = options.get("key_signature_hint")
-    transpose_semitones = options.get("transpose_semitones", 0)
     title = options.get("title")
     composer = options.get("composer")
 
@@ -87,24 +83,16 @@ async def run_audio_pipeline(
             override_time=time_signature_hint,
         )
 
-        # Step 3: Rebuild as trumpet score (apply range checks, healing, etc.)
-        await log_step("rebuild", 70, "Rebuilding as B-flat Trumpet score...")
-        final_xml_path = work_dir / f"{input_path.stem}_trumpet.musicxml"
-        final_pdf_path = work_dir / f"{input_path.stem}_trumpet_restored.pdf"
-
-        rebuild_trumpet_score(
+        # Step 3: Rebuild with the same checks as a scan. A recording is already at concert pitch.
+        await log_step("rebuild", 70, "Putting the score together")
+        xml_bytes = rebuild_score(
+            work_dir,
             xml_paths=[xml_path],
-            output_xml_path=final_xml_path,
-            output_pdf_path=final_pdf_path,
             title=title or input_path.stem.replace("_", " ").title(),
             composer=composer,
             override_key=key_signature_hint,
-            transpose_semitones=CONCERT_TO_TRUMPET + transpose_semitones,
         )
-
-        # Read outputs
-        pdf_bytes = final_pdf_path.read_bytes()
-        xml_bytes = final_xml_path.read_bytes()
+        pdf_bytes = engrave(xml_bytes)
 
         await log_step("complete", 100, "Audio pipeline completed successfully")
 

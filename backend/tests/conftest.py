@@ -5,7 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-_work = Path(tempfile.mkdtemp(prefix="trumpet_tests_"))
+_work = Path(tempfile.mkdtemp(prefix="score_tests_"))
 # Set before anything imports app.config, so a developer's .env is never used.
 os.environ.update(
     SECRET_KEY="test-secret-key-that-is-at-least-32-chars-long",

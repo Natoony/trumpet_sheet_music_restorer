@@ -13,7 +13,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
-from app.api.v1 import auth, files, jobs, users
+from app.api.v1 import auth, jobs, users
 from app.config import settings
 from app.workers.runner import fail_interrupted_jobs
 from app.database import close_db, init_db
@@ -72,7 +72,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="Transform any musical input into pristine B-flat trumpet sheet music",
+    description="Reads worn sheet music and recordings, and writes them out for any instrument",
     docs_url="/docs" if settings.DEBUG else None,
     redoc_url="/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
@@ -134,7 +134,6 @@ async def health_check() -> dict:
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(jobs.router, prefix=settings.API_PREFIX)
 app.include_router(users.router, prefix=settings.API_PREFIX)
-app.include_router(files.router, prefix=settings.API_PREFIX)
 
 
 # Root endpoint

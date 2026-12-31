@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-High-Quality Broken Sheet Music Restoration & B-flat Trumpet Score Generator
+Sheet music restoration: reads a worn page and engraves it again
 ============================================================================
 Restores torn, cutoff, skewed, or blurry sheet music images/PDFs into a clean,
-print-ready B-flat Trumpet PDF score using multi-stage OpenCV restoration,
+print-ready PDF score using multi-stage OpenCV restoration,
 Optical Music Recognition (oemer or Audiveris), music21 score reconstruction,
 and MuseScore vector PDF engraving.
 
@@ -62,7 +62,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="[%(levelname)s] %(message)s",
 )
-logger = logging.getLogger("trumpet_restorer")
+logger = logging.getLogger("sheet_music_restorer")
 
 
 # ---------------------------------------------------------------------------
@@ -600,14 +600,7 @@ def read_page_with_omr(
 
 
 # ---------------------------------------------------------------------------
-# 4. B-FLAT TRUMPET SCORE RECONSTRUCTION (see score_builder.py)
-# ---------------------------------------------------------------------------
-
-reconstruct_trumpet_score = build_score
-
-
-# ---------------------------------------------------------------------------
-# 5. MUSESCORE VECTOR PDF ENGRAVING
+# 4. MUSESCORE VECTOR PDF ENGRAVING
 # ---------------------------------------------------------------------------
 
 def find_musescore_executable(user_supplied: Optional[str]) -> str:
@@ -655,7 +648,7 @@ def engrave_pdf(xml_path: Path, pdf_output: Path, musescore_bin: str) -> Path:
     logger.info(f"Engraving final printable PDF with MuseScore ({musescore_bin})...")
     pdf_output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [musescore_bin, str(xml_path), "-o", str(pdf_output)]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=120)
     if not pdf_output.exists():
         raise RuntimeError(f"MuseScore finished without creating output PDF: {pdf_output}")
     return pdf_output
@@ -667,7 +660,7 @@ def main() -> int:
     if not app_path.is_file():
         raise FileNotFoundError(f"Streamlit app not found: {app_path}")
 
-    print("Starting the Trumpet Sheet Music Restorer in your browser...", flush=True)
+    print("Starting Sheet Music Restorer in your browser...", flush=True)
     return subprocess.call([sys.executable, str(app_path)])
 
 

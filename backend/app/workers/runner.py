@@ -145,7 +145,7 @@ async def _run_job(job_id: str) -> dict:
             options = {**job.options}
             options["title"] = options.get("title") or name.stem.replace("_", " ")
 
-            with TemporaryDirectory(prefix="trumpet_job_") as tmp:
+            with TemporaryDirectory(prefix="score_job_") as tmp:
                 source = Path(tmp) / f"input{name.suffix.lower()}"
                 source.write_bytes(data)
                 pipeline = load_pipeline(job.job_type)

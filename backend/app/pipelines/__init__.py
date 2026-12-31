@@ -1,7 +1,5 @@
-"""Pipelines package exports."""
+import sys
+from pathlib import Path
 
-from app.pipelines.image_pipeline import run_image_pipeline
-from app.pipelines.audio_pipeline import run_audio_pipeline
-from app.pipelines.score_rebuilder import rebuild_trumpet_score
-
-__all__ = ["run_image_pipeline", "run_audio_pipeline", "rebuild_trumpet_score"]
+# The page reader and the instrument table sit next to the backend folder.
+sys.path.insert(0, str(Path(__file__).parents[3]))

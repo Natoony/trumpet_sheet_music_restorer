@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Streamlit UI for restore_trumpet_score.py
+Streamlit UI for restore_score.py
 
 Run locally with:
     python app.py
@@ -47,20 +47,22 @@ if not _in_streamlit():
     )
 
 try:
-    # restore_trumpet_score installs its own missing packages (opencv-python,
+    # restore_score installs its own missing packages (opencv-python,
     # pymupdf, numpy) with pip before it imports them.
-    import restore_trumpet_score as rts
+    import restore_score as rts
+    from instruments import INSTRUMENTS, arrange
+    from score_builder import build_score
 except ImportError as exc:
-    st.set_page_config(page_title="Trumpet Sheet Music Restorer", layout="centered")
+    st.set_page_config(page_title="Sheet Music Restorer", layout="centered")
     st.error(
-        "Could not import `restore_trumpet_score.py`. Make sure `app.py` is in the "
-        "same folder as `restore_trumpet_score.py`, and that pip could install "
+        "Could not import `restore_score.py`. Make sure `app.py` is in the "
+        "same folder as `restore_score.py`, and that pip could install "
         "the missing packages (see the terminal for the pip error)."
     )
     st.exception(exc)
     st.stop()
 except SystemExit as exc:
-    st.set_page_config(page_title="Trumpet Sheet Music Restorer", layout="centered")
+    st.set_page_config(page_title="Sheet Music Restorer", layout="centered")
     st.error(str(exc))
     st.stop()
 
@@ -481,7 +483,7 @@ button[data-testid="stBaseButton-secondary"]:hover,
 
 
 def detect_musescore_path() -> str:
-    """Finds MuseScore using fixed Windows paths (works even if restore_trumpet_score.py isn't patched)."""
+    """Finds MuseScore using fixed Windows paths (works even if restore_score.py isn't patched)."""
     candidates = [
         r"C:\Program Files\MuseScore 4\bin\MuseScore4.exe",
         r"C:\Program Files\MuseScore Studio 4\bin\MuseScore4.exe",
@@ -511,7 +513,7 @@ def detect_musescore_path() -> str:
 
 
 class UILogHandler(logging.Handler):
-    """Collects log messages from restore_trumpet_score so they can be shown in the UI."""
+    """Collects log messages from restore_score so they can be shown in the UI."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -537,7 +539,8 @@ def run_restoration_pipeline(
     composer: Optional[str],
     override_key: Optional[str],
     override_time: Optional[str],
-    transpose_semitones: int,
+    written_for: str,
+    show_for: str,
     mark_cutoffs: bool,
     thorough: bool,
     status_container,
@@ -549,7 +552,7 @@ def run_restoration_pipeline(
     try:
         omr_engine = rts.resolve_omr_engine(engine_choice, audiveris_bin.strip() or "audiveris")
 
-        with tempfile.TemporaryDirectory(prefix="trumpet_restore_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="sheet_music_") as tmp:
             tmp_dir = Path(tmp)
             input_path = tmp_dir / original_filename
             input_path.write_bytes(file_bytes)
@@ -599,22 +602,25 @@ def run_restoration_pipeline(
                 )
                 xml_pages.append(readings)
 
-            status_container.write("Reconstructing B-flat Trumpet score...")
+            status_container.write("Putting the score together...")
             stem = Path(original_filename).stem
-            final_xml_path = tmp_dir / f"{stem}_trumpet.musicxml"
-            final_pdf_path = tmp_dir / f"{stem}_trumpet_restored.pdf"
+            final_xml_path = tmp_dir / f"{stem}_{show_for}.musicxml"
+            final_pdf_path = tmp_dir / f"{stem}_{show_for}.pdf"
 
             score_title = title.strip() or stem.replace("_", " ").title()
-            rts.reconstruct_trumpet_score(
+            build_score(
                 xml_paths=xml_pages,
                 output_xml_path=final_xml_path,
                 title=score_title,
                 composer=composer.strip() if composer and composer.strip() else None,
                 override_key=override_key,
                 override_time=override_time,
-                transpose_semitones=transpose_semitones,
+                written_for=written_for,
                 mark_cutoffs=mark_cutoffs,
             )
+            score = ET.parse(final_xml_path)
+            arrange(score.getroot(), show_for)
+            score.write(final_xml_path, encoding="UTF-8", xml_declaration=True)
 
             status_container.write("Engraving printable PDF with MuseScore...")
             pdf_bytes = None
@@ -667,9 +673,9 @@ def render_header() -> None:
         <div class="hero">
           <div class="hero-mark">{HERO_SVG}</div>
           <div>
-            <h1>Trumpet Sheet Music Restorer</h1>
+            <h1>Sheet Music Restorer</h1>
             <p class="hero-sub">
-              Turn a torn, tilted, or blurry scan into a clean B-flat trumpet part.
+              Turn a torn, tilted, or blurry scan into a clean part for any instrument.
               Upload an image or PDF. The app cleans the page, reads the notes with OMR,
               and builds a printable PDF you can download.
             </p>
@@ -712,14 +718,12 @@ def render_sidebar() -> dict:
             "Time signature", TIME_OPTIONS, index=0,
             help="oemer cannot read time signatures. Set it here for the best result.",
         )
-        transpose_semitones = st.number_input(
-            "Transpose (semitones)",
-            min_value=-24,
-            max_value=24,
-            value=0,
-            step=1,
-            help="Moves notes and key signature. Use 2 to convert concert-pitch music to B-flat trumpet.",
+        name_of = lambda choice: INSTRUMENTS[choice]["name"]
+        written_for = st.selectbox(
+            "Written for", list(INSTRUMENTS), format_func=name_of,
+            help="The instrument this page was written for. The scan cannot show it.",
         )
+        show_for = st.selectbox("Show for", list(INSTRUMENTS), format_func=name_of)
         mark_cutoffs = st.checkbox("Label padded cutoff bars with [cutoff]", value=False)
 
         thorough = st.checkbox(
@@ -749,7 +753,8 @@ def render_sidebar() -> dict:
         "composer": composer,
         "key_choice": key_choice,
         "time_choice": time_choice,
-        "transpose_semitones": int(transpose_semitones),
+        "written_for": written_for,
+        "show_for": show_for,
         "mark_cutoffs": mark_cutoffs,
         "thorough": thorough,
         "engine_choice": engine_choice,
@@ -794,14 +799,13 @@ def render_uploaded_panel(file_name: str, file_bytes: bytes, suffix: str, opts: 
         clean_text = ", ".join(cleanups) if cleanups else "none"
         key_text = opts["key_choice"]
         time_text = opts["time_choice"]
-        transpose = opts["transpose_semitones"]
-        transpose_text = f"{transpose:+d}" if transpose else "none"
         st.markdown(
             f"""
             <div class="summary">
               <b>Clean-up:</b> {clean_text}<br>
               <b>Key:</b> {key_text} &nbsp; <b>Time:</b> {time_text}<br>
-              <b>Transpose:</b> {transpose_text} &nbsp;
+              <b>Written for:</b> {INSTRUMENTS[opts["written_for"]]["name"]} &nbsp;
+              <b>Show for:</b> {INSTRUMENTS[opts["show_for"]]["name"]}<br>
               <b>Cutoff labels:</b> {"on" if opts["mark_cutoffs"] else "off"}
               <b>Thorough mode:</b> {"on" if opts.get("thorough", False) else "off"}
             </div>
@@ -909,7 +913,7 @@ def render_result(result: dict, original_bytes: bytes, suffix: str) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Trumpet Sheet Music Restorer", layout="wide")
+    st.set_page_config(page_title="Sheet Music Restorer", layout="wide")
     st.markdown(PAGE_CSS, unsafe_allow_html=True)
 
     opts = render_sidebar()
@@ -1013,7 +1017,8 @@ def main() -> None:
                     composer=opts["composer"],
                     override_key=override_key,
                     override_time=override_time,
-                    transpose_semitones=opts["transpose_semitones"],
+                    written_for=opts["written_for"],
+                    show_for=opts["show_for"],
                     mark_cutoffs=opts["mark_cutoffs"],
                     thorough=opts.get("thorough", False),
                     status_container=status,
