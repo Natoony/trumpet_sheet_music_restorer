@@ -69,6 +69,8 @@ jobs:
             | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
+          # A simulator that has just started keeps the Mac too busy to notice taps.
+          for _ in $(seq 24); do [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 20 ] && break; sleep 10; done
           echo "::notice title=Simulator::$(xcrun simctl list devices booted | grep iPhone | xargs), started after ${SECONDS}s, load $(sysctl -n vm.loadavg)"
 
       # What went wrong is written as annotations, which can be read without signing in.
