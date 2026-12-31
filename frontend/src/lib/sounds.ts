@@ -29,7 +29,8 @@ export function loadSound(context: AudioContext, program: number): Promise<Sound
 async function fetchSound(context: AudioContext, program: number): Promise<Sound> {
   try {
     const response = await fetch(files[`../assets/samples/${program}.flac`])
-    if (!response.ok) throw new Error(response.statusText)
+    // The iPhone app hands over sound files without an HTTP status, which reads as 0 and not ok.
+    if (response.status >= 400) throw new Error(response.statusText)
     const buffer = await context.decodeAudioData(await response.arrayBuffer())
     return { buffer, samples: samplesOf(program) }
   } catch {
