@@ -99,7 +99,7 @@ More: [how it fits together](ARCHITECTURE.md), [the design](DESIGN.md), [Python 
 
 ## Licence
 
-MIT. Built on copisteria, oemer, music21, MuseScore, OpenCV, librosa and Capacitor.
+MIT. Built on copisteria, PP-OCRv5, oemer, music21, MuseScore, OpenCV, librosa and Capacitor.
 
 The instrument sounds come from the FluidR3 soundfont, copyright (c) 2000-2002, 2008 Frank Wen, under the [MIT licence](frontend/public/sounds-licence.txt).
 
