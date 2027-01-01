@@ -93,11 +93,20 @@ final class AppUITests: XCTestCase {
             photograph("naming the composer")
             XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY, "the composer is behind the keyboard")
         }
-        composer.typeText("\n")
+        // Save tapped straight from the field closes it, and must not share the copy without the new name.
+        let save = page.buttons["Save PDF"]
+        if keyboard.exists, save.frame.maxY <= keyboard.frame.minY {
+            save.tap()
+            XCTAssertFalse(app.otherElements["ActivityListView"].waitForExistence(timeout: 5), "the copy without the new composer was shared")
+        } else {
+            composer.typeText("\n")
+        }
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 20), "the keyboard stayed up after naming the composer")
+        // The list of bars to check can also name a bar, so playing has to add one.
+        let bars = page.staticTexts.matching(NSPredicate(format: "label MATCHES 'Pickup|Bar [0-9]+'"))
+        let listed = bars.count
         tap(page.buttons["Play the score"])
-        let bar = NSPredicate(format: "label MATCHES 'Pickup|Bar [0-9]+'")
-        find(page.staticTexts.matching(bar).firstMatch, "the score did not play")
+        find(bars.element(boundBy: listed), "the score did not play")
         photograph("playing")
         page.buttons["Save PDF"].tap()
         find(app.otherElements["ActivityListView"], "the share sheet did not open")
