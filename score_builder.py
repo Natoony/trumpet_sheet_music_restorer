@@ -460,10 +460,11 @@ def drop_false_dot(line: List[dict], excess: Fraction) -> bool:
     return False
 
 
-def lengthen_short_note(line: List[dict]) -> bool:
+def lengthen_short_note(line: List[dict]) -> Optional[dict]:
     """
     Doubles the last note under a beam when an equal gap follows it, which a full bar does not
     have. The slashes of a tremolo look like more beams, so its notes are read too short.
+    Returns the note when there was one.
     """
     for index, (item, after) in enumerate(zip(line, line[1:])):
         element, double = item["element"], item["duration"] * 2
@@ -478,8 +479,20 @@ def lengthen_short_note(line: List[dict]) -> bool:
         remove_children(element, "dot")
         set_child(element, "type", next(kind for value, kind, _ in REST_VALUES if value == double))
         line[index:index + 2] = [dict(item, element=element, duration=double)]
-        return True
-    return False
+        return line[index]
+    return None
+
+
+def stretch_hairpins(directions: List[tuple], line: List[dict]) -> List[tuple]:
+    """A hairpin printed between the last note and the bar line starts on that note, or it would have no length."""
+    kind = lambda direction: next((w.get("type") for w in direction.iter("wedge")), None)
+    moved = []
+    for index, (time, direction) in enumerate(directions):
+        if kind(direction) in ("crescendo", "diminuendo") and \
+                next((t for t, d in directions[index + 1:] if kind(d) == "stop"), None) == time:
+            time = max((item["onset"] for item in line if item["onset"] < time), default=time)
+        moved.append((time, direction))
+    return sorted(moved, key=lambda entry: entry[0])
 
 
 def complete_tuplets(line: List[dict]) -> bool:
@@ -728,8 +741,11 @@ def build_score(
 
         if measure["length"] > bar and drop_false_dot(line, measure["length"] - bar):
             measure["length"] = bar
-        if measure["length"] == bar and lengthen_short_note(line):
-            notice("A note was too short for its bar, so it was made longer.", label)
+        longer = measure["length"] == bar and lengthen_short_note(line)
+        if longer:
+            # A note that shows slashes was short because of them, so there is nothing to check.
+            if longer["element"].find("notations/ornaments/tremolo") is None:
+                notice("A note was too short for its bar, so it was made longer.", label)
         elif any(n.get("gap") for n in line):
             notice("Part of the bar could not be read, so a rest was put there.", label)
         if complete_tuplets(line):
@@ -749,7 +765,7 @@ def build_score(
         stray = measure["stray"]
         if stray:
             notice("A loose accidental was given to the first note.", label)
-        directions = list(measure["directions"])
+        directions = stretch_hairpins(measure["directions"], line)
         for barline in measure["barlines"]:
             if barline.get("location") == "left":
                 element.append(copy.deepcopy(barline))
@@ -821,8 +837,9 @@ def build_score(
     part = ET.SubElement(score, "part", id="P1")
     part.extend(element for element, _ in out_measures)
 
-    for found in out_of_range(score, written_for):
-        notice(f"A note is outside the range of {instrument['name']}, so it may be a smudge.", found["bar"])
+    # Real parts go a little past the usual range, and the app names those notes on its own.
+    for found in out_of_range(score, written_for, beyond=4):
+        notice(f"A note is far outside the range of {instrument['name']}, so it may be a smudge.", found["bar"])
     arrange(score, "concert")
     join_rests(score)
     if notices:
