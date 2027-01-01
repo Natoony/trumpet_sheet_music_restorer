@@ -10,6 +10,11 @@
     @apply bg-paper font-sans text-base leading-relaxed text-ink antialiased;
     -webkit-tap-highlight-color: transparent;
   }
+  /* Keeps scrolled text from showing behind the iPhone's clock. It has no height anywhere else. */
+  body::before {
+    content: '';
+    @apply fixed inset-x-0 top-0 z-30 h-[env(safe-area-inset-top)] bg-paper;
+  }
   ::selection {
     @apply bg-brass text-sheet;
   }

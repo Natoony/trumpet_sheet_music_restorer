@@ -61,9 +61,23 @@ final class AppUITests: XCTestCase {
         }
         find(page.buttons["Restore this page"], "the photo was not taken over")
         tap(page.staticTexts["Written for"]) // its label, which opens the list
+        let keyboard = app.keyboards.firstMatch
+        let flute = page.descendants(matching: .any)["Flute"].firstMatch
+        find(flute, "the instrument list did not open")
+        if keyboard.waitForExistence(timeout: 10) {
+            sleep(2) // it slides in
+            photograph("instrument list")
+            XCTAssertLessThanOrEqual(flute.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
+        }
         app.typeText("Bb trump")
         photograph("choosing an instrument")
-        tap(page.descendants(matching: .any)["B♭ trumpet"].firstMatch)
+        let trumpet = page.descendants(matching: .any)["B♭ trumpet"].firstMatch
+        find(trumpet, "the instrument was not found")
+        if keyboard.exists {
+            XCTAssertLessThanOrEqual(trumpet.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
+        }
+        trumpet.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 20), "the keyboard stayed up after choosing")
         photograph("photo chosen")
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
@@ -92,7 +106,10 @@ final class AppUITests: XCTestCase {
         find(stop, "recording did not start")
         sleep(3)
         photograph("recording")
-        stop.tap()
+        for _ in 1...3 where stop.exists {
+            stop.tap()
+            _ = stop.waitForNonExistence(timeout: 10)
+        }
         // What the build machine's microphone picks up varies, so a score and "no notes" are both right.
         let heard = NSPredicate(format: "label BEGINSWITH 'No notes were heard' OR label BEGINSWITH 'Tap a note'")
         find(page.staticTexts.matching(heard).firstMatch, "the recording was not listened to")
@@ -119,9 +136,13 @@ final class AppUITests: XCTestCase {
     /// Fails with the words on the screen, which say more than the name of what is missing.
     private func find(_ element: XCUIElement, _ problem: String) {
         if element.waitForExistence(timeout: 60) { return }
-        let seen = app.staticTexts.allElementsBoundByIndex.prefix(40).map(\.label).joined(separator: " / ")
-        let buttons = app.buttons.allElementsBoundByIndex.prefix(30).map(\.label).joined(separator: " / ")
-        XCTFail("\(problem). Buttons: \(buttons). On the screen: \(seen)")
+        // One snapshot, because looking elements up one by one fails when the screen changes meanwhile.
+        let seen = (try? app.snapshot()).map(labels)?.prefix(80).joined(separator: " / ") ?? "unknown"
+        XCTFail("\(problem). On the screen: \(seen)")
+    }
+
+    private func labels(_ element: XCUIElementSnapshot) -> [String] {
+        (element.label.isEmpty ? [] : [element.label]) + element.children.flatMap(labels)
     }
 
     private func photograph(_ name: String) {

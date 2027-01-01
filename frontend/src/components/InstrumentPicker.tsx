@@ -19,20 +19,25 @@ interface Props {
   required?: boolean
 }
 
+const onPhone = () => !window.matchMedia('(min-width: 640px)').matches
+
 /** A field that searches the instruments as you type, grouped by family. */
 export function InstrumentPicker({ label, hint, value, onChange, required }: Props) {
   const id = useId()
   const [search, setSearch] = useState<string | null>(null) // null while the list is closed
   const [active, setActive] = useState(0)
+  const box = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const open = search !== null
   const found = useMemo(() => findInstruments(search ?? ''), [search])
   const families = [...new Set(found.map((i) => i.family))]
   const optionId = (instrument?: Instrument) => instrument && `${id}-${instrument.id}`
 
-  // Brings the whole list on screen when it opens near the bottom, clear of the tab bar.
+  // Brings the whole list on screen. A phone's keyboard covers the lower half, so there the field goes to the top.
   useEffect(() => {
-    if (open) list.current?.scrollIntoView({ block: 'nearest' })
+    if (!open) return
+    if (onPhone()) box.current?.scrollIntoView({ block: 'start' })
+    else list.current?.scrollIntoView({ block: 'nearest' })
   }, [open])
   useEffect(() => {
     if (open) list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
@@ -46,6 +51,7 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
   const choose = (instrument?: Instrument) => {
     if (!instrument) return
     setSearch(null)
+    if (onPhone()) box.current?.querySelector('input')?.blur() // puts the keyboard away, which covers the buttons below
     if (instrument.id !== value) onChange(instrument.id)
   }
   const onKeyDown = (event: KeyboardEvent) => {
@@ -59,7 +65,7 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
   }
 
   return (
-    <div className="relative">
+    <div ref={box} className="relative scroll-mt-[calc(1rem+env(safe-area-inset-top))]">
       <label className="label" htmlFor={id}>{label}</label>
       <input
         id={id}
@@ -91,7 +97,7 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
           id={`${id}-list`}
           role="listbox"
           aria-label={label}
-          className="absolute inset-x-0 z-20 mt-1 max-h-72 scroll-mb-24 sm:scroll-mb-4 overflow-y-auto rounded border border-line bg-sheet py-1 shadow-sheet"
+          className="inset-x-0 z-20 mt-1 max-h-72 scroll-mb-4 overflow-y-auto sm:absolute rounded border border-line bg-sheet py-1 shadow-sheet"
           onMouseDown={(event) => event.preventDefault()} // keeps the field focused, so a tap counts before the list closes
         >
           {!found.length && <p className="px-3.5 py-2.5 text-ink-soft">No instrument matches “{search}”.</p>}
