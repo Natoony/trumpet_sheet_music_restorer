@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import shutil
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +33,8 @@ PIPELINES = {
     JobType.IMAGE: ("app.pipelines.image_pipeline", "run_image_pipeline"),
     JobType.AUDIO: ("app.pipelines.audio_pipeline", "run_audio_pipeline"),
 }
+
+_inline_work = settings.LOCAL_STORAGE_PATH.resolve() / "work"  # pages being read by in-process jobs
 
 # One at a time: note recognition already uses every CPU core.
 # shortcut: a restart fails unfinished jobs, use Celery when that matters.
@@ -68,7 +71,10 @@ def wait_until_idle() -> None:
 
 
 async def fail_interrupted_jobs() -> None:
-    """In-process jobs die with the server, so on startup nothing can still be running."""
+    """
+    In-process jobs die with the server. Called on shutdown, so that a running job stops at its
+    next progress update instead of keeping the process open, and on startup, in case the server was killed.
+    """
     async with worker_session() as db:
         await db.execute(
             update(Job)
@@ -76,6 +82,11 @@ async def fail_interrupted_jobs() -> None:
             .values(status=JobStatus.FAILED, error_message="The server restarted while this was running. Please upload it again.")
         )
         await db.commit()
+
+
+def remove_interrupted_work() -> None:
+    """Deletes the pages of jobs that were being read when the server was killed."""
+    shutil.rmtree(_inline_work, ignore_errors=True)
 
 
 def load_pipeline(job_type: JobType) -> Callable[..., Awaitable[dict]]:
@@ -100,10 +111,11 @@ async def _run_job(job_id: str) -> dict:
 
         async def stop_if_cancelled() -> None:
             try:
-                await db.refresh(job, ["status"])
+                # The player can change the options, such as the composer, during the scan.
+                await db.refresh(job, ["status", "options"])
             except InvalidRequestError:  # the row was deleted
                 raise JobCancelled
-            if job.status == JobStatus.CANCELLED:
+            if job.status in (JobStatus.CANCELLED, JobStatus.FAILED):  # failed: the server was stopped
                 raise JobCancelled
 
         async def save() -> None:
@@ -147,7 +159,11 @@ async def _run_job(job_id: str) -> dict:
             options = {**job.options}
             options["title"] = options.get("title") or name.stem.replace("_", " ")
 
-            with TemporaryDirectory(prefix="score_job_") as tmp:
+            # A Celery worker shares its storage with others, so it uses the system's own folder.
+            work = _inline_work if settings.JOB_RUNNER == "inline" else None
+            if work:
+                work.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix="score_job_", dir=work) as tmp:
                 source = Path(tmp) / f"input{name.suffix.lower()}"
                 source.write_bytes(data)
                 pipeline = load_pipeline(job.job_type)
@@ -184,7 +200,7 @@ async def _run_job(job_id: str) -> dict:
         except JobCancelled:
             # The player may have cancelled or deleted the job while the files were being saved.
             return await discard()
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:  # the page reader exits when it cannot install a package
             logger.exception("Job failed", job_id=job_id)
             try:
                 await stop_if_cancelled()

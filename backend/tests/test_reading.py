@@ -1,6 +1,7 @@
 """Clefs, joined staves and pitches that only matter for instruments other than the trumpet."""
 
 import asyncio
+import http.client
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import pymupdf
 import pytest
 import soundfile
 
+import _copista_runner
 import restore_score
 from _copista_runner import (
     DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, fix_accidentals, group_sextuplets,
@@ -274,18 +276,46 @@ def test_a_tied_note_keeps_its_flat_and_unread_rests_are_reported(tmp_path):
     assert "2 long rest(s)" in notices[0]
 
 
-def test_oemer_reads_the_page_when_copista_cannot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("problem", ["stops", "cannot start", "writes half a file", "cannot level the page"])
+@pytest.mark.parametrize("has_oemer", [True, False])
+def test_oemer_reads_the_page_when_copista_cannot(tmp_path, monkeypatch, problem, has_oemer):
     page = tmp_path / "page.png"
     cv2.imwrite(str(page), staves(lambda x: 0 * x))
 
     def read(image, folder, engine, audiveris):
-        if engine == "copista":
+        if engine == "oemer":
+            return [engine]
+        if problem == "stops":
             raise RuntimeError("no")
-        return [engine]
+        if problem == "cannot start":
+            raise PermissionError("no")
+        half = tmp_path / "half.musicxml"
+        half.write_text("<score-partwise><part>")
+        return [half]
+
+    def level(image):
+        if problem == "cannot level the page":
+            raise cv2.error("out of memory")
+        return image
 
     monkeypatch.setattr(restore_score, "run_omr_on_page", read)
-    assert restore_score.read_page_with_omr(
-        page, page, tmp_path, 0, False, False, False, "copista", "audiveris", False) == ["oemer"]
+    monkeypatch.setattr(restore_score, "flatten_staves", level)
+    monkeypatch.setattr(restore_score, "oemer_installed", lambda: has_oemer)
+    scan = lambda: restore_score.read_page_with_omr(
+        page, page, tmp_path, 0, False, False, False, "copista", "audiveris", False)
+    if has_oemer:
+        assert scan() == ["oemer"]
+    else:  # nothing is installed in the middle of a scan
+        with pytest.raises(restore_score.CannotRead):
+            scan()
+
+
+def test_a_page_is_read_without_its_words_when_their_download_breaks_off(tmp_path, monkeypatch):
+    def breaks_off(folder):
+        raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(_copista_runner, "TextReader", breaks_off)
+    assert _copista_runner.text_reader(tmp_path) is None
 
 
 def test_a_note_in_the_middle_of_its_bar_is_looked_for_again():

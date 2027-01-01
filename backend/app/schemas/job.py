@@ -12,8 +12,8 @@ from app.pipelines.score_rebuilder import INSTRUMENTS
 
 
 def printable(text: str) -> str:
-    """Drops control characters, which MusicXML and PostgreSQL cannot hold."""
-    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cs"))
+    """Drops control characters and the two non-characters, which MusicXML and PostgreSQL cannot hold."""
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cs") and c not in "\ufffe\uffff")
 
 
 def _known_key(v: Optional[str]) -> Optional[str]:

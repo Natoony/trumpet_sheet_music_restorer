@@ -1,16 +1,20 @@
 """Misuse and bad timing: what must not leak, get stuck or be left behind."""
 
 import asyncio
+import threading
+import xml.etree.ElementTree as ET
 from uuid import UUID
 
 import pytest
 from fastapi import HTTPException, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, insert, inspect, select, update
 from sqlalchemy.exc import OperationalError
 
 from app.api.v1 import auth
 from app.config import Settings, settings
 from app.database import engine, worker_session
+from app.main import app
 from app.models.job import Job, JobStatus
 from app.models.user import APIKey, User
 from app.utils import storage as storage_module
@@ -258,3 +262,98 @@ def test_a_stranger_cannot_reach_anything_of_yours(client, held, sign_in):
     assert client.get("/api/v1/jobs", headers=stranger).json()["total"] == 0
     assert client.delete("/api/v1/users/me", headers=stranger).status_code == 200
     assert client.get(job, headers=owner).json()["status"] == "pending"
+
+
+@pytest.fixture
+def slow_scan(client, sign_in, upload, monkeypatch):
+    """A scan that reads its page until it is released, and prints a composer."""
+    started, release, ran_on = threading.Event(), threading.Event(), []
+    printed = b"<identification><creator type='composer'>C. Printed</creator></identification><part-list>"
+
+    async def read(progress_callback, **kwargs):
+        started.set()
+        release.wait(10)
+        await progress_callback("omr", 50, "[omr]")
+        ran_on.append(True)
+        return {"pdf_bytes": b"%PDF-", "xml_bytes": SCORE.replace(b"<part-list>", printed), "page_count": 1, "engine": "x"}
+
+    monkeypatch.setattr(runner, "load_pipeline", lambda job_type: read)
+
+    def _start(email):
+        headers = sign_in(email)
+        job_id = upload(headers).json()["id"]
+        assert started.wait(5)
+        return headers, job_id
+
+    yield _start, release, ran_on
+    release.set()
+    runner.wait_until_idle()
+
+
+def test_a_composer_typed_during_the_scan_is_kept(client, slow_scan, wait_for):
+    start, release, _ = slow_scan
+    headers, job_id = start("typed-early@example.com")
+    client.patch(f"/api/v1/jobs/{job_id}", headers=headers, json={"composer": "B. Typed"})
+    release.set()
+    assert wait_for(job_id, headers)["options"]["composer"] == "B. Typed"
+
+
+def test_closing_the_app_stops_its_scan(client, slow_scan):
+    start, release, ran_on = slow_scan
+    _, job_id = start("closing@example.com")
+    with TestClient(app):
+        pass  # opens and closes the app once more
+    release.set()
+    runner.wait_until_idle()
+
+    async def status():
+        async with worker_session() as db:
+            return (await db.get(Job, UUID(job_id))).status
+
+    assert (asyncio.run(status()), ran_on) == (JobStatus.FAILED, [])
+
+
+def test_closing_the_app_marks_waiting_scans_as_stopped(client, held):
+    _, job_id = held("waiting@example.com")
+    client.__exit__(None, None, None)
+
+    async def status():
+        async with worker_session() as db:
+            return (await db.get(Job, UUID(job_id))).status
+
+    try:
+        assert asyncio.run(status()) == JobStatus.FAILED
+    finally:
+        client.__enter__()
+
+
+def test_a_reader_that_exits_does_not_leave_the_scan_running(sign_in, upload, wait_for, monkeypatch):
+    async def gives_up(**kwargs):
+        raise SystemExit("Could not install the missing packages")
+
+    monkeypatch.setattr(runner, "load_pipeline", lambda job_type: gives_up)
+    headers = sign_in("exits@example.com")
+    job = wait_for(upload(headers).json()["id"], headers, seconds=3)
+    assert (job["status"], "install" in job["error_message"]) == ("failed", False)
+
+
+def test_pages_left_by_a_killed_server_are_removed(client, slow_scan):
+    start, release, _ = slow_scan
+    work = settings.LOCAL_STORAGE_PATH / "work"
+    start("killed@example.com")
+    assert [f.name for f in work.glob("*/input.png")] == ["input.png"]
+    with TestClient(app):
+        assert not work.exists()
+
+
+def test_a_composer_cannot_break_the_score_file(client, sign_in, upload, wait_for, monkeypatch):
+    async def read(**kwargs):
+        return {"pdf_bytes": b"%PDF-", "xml_bytes": SCORE, "page_count": 1, "engine": "x"}
+
+    monkeypatch.setattr(runner, "load_pipeline", lambda job_type: read)
+    headers = sign_in("noncharacter@example.com")
+    job = wait_for(upload(headers).json()["id"], headers)
+    path = f"/api/v1/jobs/{job['id']}"
+    assert client.patch(path, headers=headers, json={"composer": "A\uffff\ufffe\x01 & <B>"}).status_code == 200
+    score = ET.fromstring(client.get(f"{path}/parts/concert/xml", headers=headers).content)
+    assert score.findtext("identification/creator") == "A & <B>"
