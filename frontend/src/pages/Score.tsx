@@ -141,31 +141,24 @@ function Working({ job }: { job: JobDetail }) {
 }
 
 function Finished({ job }: { job: JobDetail }) {
-  const client = useQueryClient()
-  const composerSaved = useRef(Promise.resolve(true))
   const [params, setParams] = useSearchParams()
   const instrument = instrumentOf(params.get('for')) ?? CONCERT
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
+  const [naming, setNaming] = useState(false) // a new composer is on its way to the server
   const [bpm, setBpm] = useState<number>()
   const path = `/jobs/${job.id}/parts/${instrument.id}`
   const kept = { staleTime: Infinity, placeholderData: keepPreviousData }
-  const pdfFor = (composer?: string | null) => ({ queryKey: ['pdf', path, composer], queryFn: () => fetchFile(`${path}/pdf`), staleTime: Infinity })
-  const pdf = useQuery({ ...pdfFor(job.options.composer), ...kept })
+  const pdf = useQuery({ queryKey: ['pdf', path, job.options.composer], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
   const part = useQuery({ queryKey: ['part', path], queryFn: () => api<PartDetail>(path), ...kept })
   const writing = pdf.isPlaceholderData // the last instrument stays on screen until the new one is ready
 
   const save = async (kind: 'pdf' | 'musicxml') => {
-    // A tap here straight from the Composer field is also what saves the composer. A phone can keep the field focused.
-    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
     setSaving(kind)
     setError('')
     try {
-      if (await composerSaved.current) {
-        const { composer } = client.getQueryData<JobDetail>(['job', job.id])!.options
-        const file = kind === 'pdf' ? await client.fetchQuery(pdfFor(composer)) : await fetchFile(`${path}/xml`)
-        await saveFile(file, partFilename(job.title, instrument, kind))
-      }
+      const file = kind === 'pdf' ? pdf.data! : await fetchFile(`${path}/xml`)
+      await saveFile(file, partFilename(job.title, instrument, kind))
     } catch (problem) {
       setError(messageOf(problem))
     }
@@ -182,13 +175,13 @@ function Finished({ job }: { job: JobDetail }) {
           onChange={(id) => setParams(id === CONCERT.id ? {} : { for: id }, { replace: true })}
           hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
         />
-        <Composer key={job.options.composer} job={job} onSave={(saved) => { composerSaved.current = saved }} />
+        <Composer key={job.id} job={job} saving={naming} onSaving={setNaming} />
       </div>
       <div className="mt-6 flex flex-wrap gap-3">
-        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving || writing || !pdf.data}>
+        <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving || naming || writing || !pdf.data}>
           {saving === 'pdf' ? 'Saving…' : 'Save PDF'}
         </button>
-        <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!!saving}>
+        <button className="btn btn-secondary" onClick={() => save('musicxml')} disabled={!!saving || naming}>
           {saving === 'musicxml' ? 'Saving…' : 'Save MusicXML'}
         </button>
         <Delete job={job} />
@@ -199,7 +192,17 @@ function Finished({ job }: { job: JobDetail }) {
         another notation program.
       </p>
       <div className="mt-6 space-y-5">
-        {(error || pdf.error) && <Notice>{error || messageOf(pdf.error)}</Notice>}
+        {error && <Notice>{error}</Notice>}
+        {pdf.error && <Notice>The score could not be written out. {messageOf(pdf.error)}</Notice>}
+        {part.error && <Notice>The list of bars to check could not be loaded. {messageOf(part.error)}</Notice>}
+        {(pdf.error || part.error) && (
+          <button className="btn btn-secondary" disabled={pdf.isFetching || part.isFetching} onClick={() => {
+            if (pdf.error) void pdf.refetch()
+            if (part.error) void part.refetch()
+          }}>
+            Try again
+          </button>
+        )}
         {part.data && !part.isPlaceholderData && <OutOfRange notes={part.data.out_of_range} instrument={instrument} />}
         {part.data && <ToCheck items={part.data.to_check} />}
       </div>
@@ -214,29 +217,30 @@ function Finished({ job }: { job: JobDetail }) {
 }
 
 /** Saved when you leave the field, and printed on the next copy of the score. */
-function Composer({ job, onSave }: { job: JobDetail; onSave: (saved: Promise<boolean>) => void }) {
+function Composer({ job, saving, onSaving }: { job: JobDetail; saving: boolean; onSaving: (saving: boolean) => void }) {
   const client = useQueryClient()
   const [error, setError] = useState('')
   const saved = job.options.composer ?? ''
   const save = async (name: string) => {
     setError('')
-    if (name.trim() === saved) return true
+    if (name.trim() === saved) return
+    onSaving(true)
     try {
       client.setQueryData(['job', job.id], await api<JobDetail>(`/jobs/${job.id}`, { method: 'PATCH', json: { composer: name } }))
-      return true
     } catch (problem) {
-      setError(messageOf(problem))
-      return false
+      setError(`The composer was not saved. ${messageOf(problem)}`)
     }
+    onSaving(false)
   }
   return (
     <div>
       <Field
         label="Composer"
-        hint="Printed at the top right."
+        hint={saving ? 'Saving…' : 'Printed at the top right.'}
+        readOnly={saving}
         maxLength={200}
         defaultValue={saved}
-        onBlur={(event) => onSave(save(event.target.value))}
+        onBlur={(event) => save(event.target.value)}
         onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
       />
       {error && <div className="mt-3"><Notice>{error}</Notice></div>}
@@ -284,18 +288,20 @@ function Player({ job, instrument, bpm, onTempo }: {
 
   return (
     <div className="mt-6">
-      {!missing && <div className="flex flex-wrap items-center gap-3">
-        <button className="btn btn-secondary" onClick={play} disabled={!tune?.events.length}>
-          {playing ? <Square size={16} fill="currentColor" aria-hidden /> : <Play size={16} fill="currentColor" aria-hidden />}
-          {playing ? 'Stop' : 'Play the score'}
-        </button>
-        {playing && <p className="tabular-nums text-ink-soft">{bar === undefined ? 'Getting the sound ready…' : bar === '0' ? 'Pickup' : `Bar ${bar}`}</p>}
-      </div>}
+      <div className="flex gap-4">
+        {!missing && <div className="mt-8 w-44 shrink-0">{/* level with the tempo field, below its label */}
+          <button className="btn btn-secondary" onClick={play} disabled={!tune?.events.length}>
+            {playing ? <Square size={16} fill="currentColor" aria-hidden /> : <Play size={16} fill="currentColor" aria-hidden />}
+            {playing ? 'Stop' : 'Play the score'}
+          </button>
+          {playing && <p className="hint tabular-nums">{bar === undefined ? 'Getting the sound ready…' : bar === '0' ? 'Pickup' : `Bar ${bar}`}</p>}
+        </div>}
+        <div className="max-w-[11rem]">
+          <Tempo bpm={tempo} hint="Quarter notes a minute." onChange={(wanted) => { stop(); onTempo(wanted) }} />
+        </div>
+      </div>
       {(error || missing) && <div className="mt-3"><Notice>{error || `The notes to play could not be loaded. ${messageOf(missing)}`}</Notice></div>}
       {missing && <button className="btn btn-secondary mt-3" onClick={() => refetch()} disabled={isFetching}>Try again</button>}
-      <div className="mt-4 max-w-[11rem]">
-        <Tempo bpm={tempo} hint="Quarter notes a minute." onChange={(wanted) => { stop(); onTempo(wanted) }} />
-      </div>
     </div>
   )
 }

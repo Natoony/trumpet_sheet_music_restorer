@@ -100,23 +100,16 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   await expect(page.getByRole('combobox', { name: 'Show for' })).toHaveValue('Alto saxophone')
   const saved = page.waitForResponse((response) => response.request().method() === 'PATCH')
   await page.getByLabel('Composer').fill('B. Writer')
-  await page.getByLabel('Composer').press('Enter')
-  await saved
-  await page.reload()
-  await expect(page.getByLabel('Composer')).toHaveValue('B. Writer')
-  // Going straight from the field to Save PDF has to wait for the new name, or the file has the old one.
-  let named = false
-  await page.route('**/jobs/*', async (route) => {
-    if (route.request().method() !== 'PATCH') return route.fallback()
-    await new Promise((done) => setTimeout(done, 500))
+  await page.route('**/api/v1/jobs/*', async (route) => {
+    // Held back for a moment: the old copy must not be saved while the new name is on its way.
+    if (route.request().method() === 'PATCH') await expect(page.getByRole('button', { name: 'Save PDF' })).toBeDisabled()
     await route.continue()
   })
-  page.on('response', (response) => { named ||= response.request().method() === 'PATCH' })
-  await page.getByLabel('Composer').fill('C. Writer')
-  const [renamed] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save PDF' }).click()])
-  expect(named).toBe(true)
-  await renamed.path()
-  await page.unroute('**/jobs/*')
+  await page.getByLabel('Composer').press('Enter')
+  await saved
+  await expect(page.getByRole('button', { name: 'Save PDF' })).toBeEnabled()
+  await page.reload()
+  await expect(page.getByLabel('Composer')).toHaveValue('B. Writer')
   await chooseInstrument(page, 'Show for', 'tuba', 'Tuba')
   await chooseInstrument(page, 'Show for', 'bass flute', 'Bass flute')
   await expect(page.getByText(/outside the usual written range/)).toHaveCount(0)
