@@ -77,6 +77,7 @@ final class AppUITests: XCTestCase {
             XCTAssertLessThanOrEqual(trumpet.frame.maxY, keyboard.frame.minY, "the instrument list is behind the keyboard")
         }
         trumpet.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 20), "the keyboard stayed up after choosing")
         photograph("photo chosen")
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
