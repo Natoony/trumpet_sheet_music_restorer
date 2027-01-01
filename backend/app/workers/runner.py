@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import time
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -161,6 +162,11 @@ async def _run_job(job_id: str) -> dict:
             await storage.put(pdf_key, result["pdf_bytes"], "application/pdf")
             await storage.put(xml_key, result["xml_bytes"], "application/vnd.recordare.musicxml+xml")
             await stop_if_cancelled()
+
+            # The name printed on the page, kept where the player can change it.
+            composer = ET.fromstring(result["xml_bytes"]).findtext("identification/creator[@type='composer']")
+            if composer and not (job.options.get("composer") or "").strip():
+                job.options = {**job.options, "composer": composer[:200]}
 
             job.output_pdf_storage_key = pdf_key
             job.output_xml_storage_key = xml_key

@@ -1,6 +1,7 @@
 """The path a user takes: sign in, upload, watch progress, download."""
 
 import asyncio
+import json
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -365,3 +366,19 @@ def test_only_the_owner_can_change_the_composer(client, sign_in, upload, wait_fo
     assert client.patch(job, headers=sign_in("other@example.com"), json={"composer": "X"}).status_code == 404
     assert client.patch(job, headers=headers, json={"composer": " B. Writer "}).json()["options"]["composer"] == "B. Writer"
     assert b"B. Writer" in client.get(f"{job}/parts/concert/xml", headers=headers).content
+
+
+@pytest.mark.parametrize("typed, kept", [(None, "C. Printed"), ("B. Writer", "B. Writer")])
+def test_the_printed_composer_is_kept_unless_one_was_typed(client, sign_in, upload, wait_for, monkeypatch, typed, kept):
+    printed = b"<identification><creator type='composer'>C. Printed</creator></identification>"
+
+    async def reads_a_name(**kwargs):
+        xml = SCORE.replace(b"<part-list>", printed + b"<part-list>")
+        return {"pdf_bytes": b"%PDF-", "xml_bytes": xml, "page_count": 1, "engine": "fake"}
+
+    monkeypatch.setattr(runner, "load_pipeline", lambda job_type: reads_a_name)
+    headers = sign_in(f"printed-{bool(typed)}@example.com")
+    job = wait_for(upload(headers, options=json.dumps({"composer": typed})).json()["id"], headers)
+    assert job["options"]["composer"] == kept
+    xml = client.get(f"/api/v1/jobs/{job['id']}/parts/concert/xml", headers=headers).text
+    assert f">{kept}</creator>" in xml
