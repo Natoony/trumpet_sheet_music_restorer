@@ -54,6 +54,8 @@ PLAYING_WORDS = frozenset("""
     tongue tongued tranquillo trem tremolo trill tutta tutti unis unison vaudeville vib vibrato vivace vivo wa wah
     waltz warm warmly without
 """.split())
+# Where the player goes next. These stand at the end of their bar.
+JUMP = re.compile(r"\W*(d\. ?[cs]\b\.?( al\b.*)?|(to|al) coda|fine)\W*", re.IGNORECASE)
 DYNAMICS = frozenset("pppp ppp pp p mp mf f ff fff ffff fp fz sf sfz sffz sfp rf rfz".split())
 QUARTERS = {"breve": Fraction(8), "whole": Fraction(4), "half": Fraction(2), "quarter": Fraction(1), "eighth": Fraction(1, 2),
             "16th": Fraction(1, 4), "32nd": Fraction(1, 8), "64th": Fraction(1, 16), "128th": Fraction(1, 32)}
@@ -389,6 +391,50 @@ def settle_lengths(reading) -> None:
                         onset += length(token, "none")
 
 
+def drop_end_signs(reading) -> None:
+    """A time signature after the last bar line announces the next line's. copisteria can take it for a bar with a note."""
+    layout = reading.layout
+    for system in layout.systems:
+        last = [layout.bar_box(k, len(layout.staves[k].bars) - 1) for k in system.staves if len(layout.staves[k].bars) > 1]
+        if len(last) < len(system.staves) or any(box[2] - box[0] > 4 * layout.sp for box in last):
+            continue
+        for k, columns in zip(system.staves, system.columns):
+            bar = len(columns) - 1
+            for symbol in layout.syms:
+                if symbol.staff == k and symbol.bar == bar and symbol.i in reading.tok:
+                    reading.tok[symbol.i]["real"]["p"] = 0.0
+            columns.pop()
+            layout.staves[k].bars.pop()
+
+
+def mark_empty_bars(symbols: list, lost: list) -> tuple:
+    """
+    copisteria drops a bar at either end of a line when it finds nothing in it, and the piece is then a bar
+    short. Puts a stand-in rest in each bar that the detector is sure of, and adds its box to lost.
+    """
+    centre = lambda s: ((s["xyxy"][0] + s["xyxy"][2]) / 2, (s["xyxy"][1] + s["xyxy"][3]) / 2)
+    added, sources = [], []
+    for index, bar in enumerate(symbols):
+        x1, y1, x2, y2 = bar["xyxy"]
+        space = (y2 - y1) / 4
+        if bar["cls"] != "measure" or bar["conf"] < 0.9:
+            continue
+        inside = [s for s in symbols if x1 <= centre(s)[0] <= x2 and y1 - 6 * space <= centre(s)[1] <= y2 + 6 * space]
+        if any(s["cls"].startswith(("note", "rest", "multiRest", "mR", "repeat")) and s["conf"] > 0.1 for s in inside):
+            continue
+        signs = [s["xyxy"][2] for s in inside if s["cls"].startswith(("clef", "keySig", "meterSig"))]
+        left = max(signs, default=x1)
+        if x2 - left < 5 * space:
+            continue
+        x, y = (left + x2) / 2, (y1 + y2) / 2
+        box = [x - 0.6 * space, y - 0.5 * space, x + 0.6 * space, y]
+        added.append({**bar, "cls": "rest_whole", "conf": 0.9, "xyxy": box, "attrs": {}, "attr_p": {}, "attr_dist": {},
+                      "bbox": [box[0], box[1], box[2] - box[0], box[3] - box[1]]})
+        sources.append(index)
+        lost.append(box)
+    return added, sources
+
+
 def read_number(area: np.ndarray, space: float) -> str:
     """The number printed in a small part of the page, or "" when it is not clear."""
     # At 10 pixels a staff space the shapes are clear and the search is quick.
@@ -647,7 +693,8 @@ def playing_words(lines: list, taken: list) -> list:
         words = words_in(text)
         known = [word for word in words if word in PLAYING_WORDS]
         small = [word for word in words if word in SMALL_WORDS]
-        if len("".join(words)) < 3 or not known or 2 * len(known + small) < len(words):
+        if not JUMP.fullmatch(text) and (
+                len("".join(words)) < 3 or not known or 2 * len(known + small) < len(words)):
             continue
         if not any(overlap(box, other) for other in taken + [item["xyxy"] for item in found]):
             found.append({"text": text, "role": "words", "xyxy": box})
@@ -658,7 +705,7 @@ def place_words(words: list, reading) -> tuple:
     """
     Moves the left edge of each word to the note it belongs to, because copisteria looks there for the nearest
     note and passes over rests. Words over a bar without notes, such as a long rest, come back as marks:
-    (staff, bar, MusicXML).
+    (staff, bar, MusicXML). So do "D.C.", "Fine" and the like, with True added because they end their bar.
     """
     layout, tokens = reading.layout, reading.tok
     placed, marks = [], []
@@ -666,6 +713,16 @@ def place_words(words: list, reading) -> tuple:
         x1, y1, x2, y2 = item["xyxy"]
         index, staff = min(enumerate(layout.staves), key=lambda s: max(s[1].y0 - y2, y1 - s[1].y1))
         slack = 1.5 * staff.sp
+        words = (f'<direction placement="{"above" if y2 < staff.y1 else "below"}"><direction-type>'
+                 f'<words>{escape(item["text"])}</words></direction-type></direction>')
+        if staff.bars and JUMP.fullmatch(item["text"]):
+            boxes = [layout.bar_box(index, b) for b in range(len(staff.bars))]
+            # Printed up to the bar line or from it on; otherwise over the bar's last notes.
+            reach, bar = min((min(abs(x1 - box[2]), abs(x2 - box[2])), b) for b, box in enumerate(boxes))
+            if reach > 2 * slack:
+                bar = max((b for b, box in enumerate(boxes) if box[0] <= (x1 + x2) / 2), default=0)
+            marks.append((index, bar, words, True))
+            continue
         # copisteria leaves out what is over 6 spaces away, such as the upper of two lines.
         far = staff.y0 - (y1 + y2) / 2 - 5.5 * staff.sp
         if 0 < far < 2.5 * staff.sp:
@@ -681,8 +738,7 @@ def place_words(words: list, reading) -> tuple:
             if note and any(s.bar == bar and s.cx >= x1 - slack for s in rests):
                 note = next((s for s in notes if s.cx > x1), note)  # over a rest: for what is played after it
             if note is None and staff.bars:
-                marks.append((index, bar, f'<direction placement="{"above" if y2 < staff.y1 else "below"}"><direction-type>'
-                                          f'<words>{escape(item["text"])}</words></direction-type></direction>'))
+                marks.append((index, bar, words))
                 continue
         placed.append({**item, "xyxy": [note.cx if note else x1, y1, x2, y2]})
     return placed, marks
@@ -903,7 +959,7 @@ def group_sextuplets(reader: TextReader, reading, page: np.ndarray) -> None:
 
 
 def write_marks(score: str, marks: list, layout, counts: list) -> str:
-    """Puts each rehearsal mark or tempo, as (staff, bar, its MusicXML), at the start of its bar."""
+    """Puts each mark, as (staff, bar, its MusicXML), at the start of its bar, or at the end when True follows."""
     long_rests = {item["bar"]: int(item["text"]) for item in counts}
     parts = score.count("<score-part ")
     numbers, number = {}, 1
@@ -919,8 +975,13 @@ def write_marks(score: str, marks: list, layout, counts: list) -> str:
     if number - 1 != score.count("<measure ") / max(parts, 1):
         print("[copista] The bars do not add up, so the rehearsal marks and tempos were left out.", flush=True)
         return score
-    for staff, bar, direction in marks:
-        score = re.sub(rf'<measure number="{numbers[staff, bar]}"[^>]*>', lambda m: m[0] + direction, score, count=1)
+    for staff, bar, direction, *at_end in marks:
+        start = rf'<measure number="{numbers[staff, bar]}"[^>]*>'
+        if at_end:
+            score = re.sub(rf'({start}.*?)(?=<barline location="right"|</measure>)', lambda m: m[0] + direction, score,
+                           count=1, flags=re.DOTALL)
+        else:
+            score = re.sub(start, lambda m: m[0] + direction, score, count=1)
     return score
 
 
@@ -1012,6 +1073,11 @@ def read_page(image_path: Path) -> str:
     if hidden:
         features = np.concatenate([features[:len(symbols)], their_features, features[len(symbols):]])
         symbols = symbols + hidden
+    lost = []
+    empty, sources = mark_empty_bars(symbols, lost)
+    if empty:
+        features = np.concatenate([features[:len(symbols)], features[sources], features[len(symbols):]])
+        symbols = symbols + empty
     for symbol in symbols:
         # Nothing else looks like the thick bar of a long rest, and its bar folds away when it is doubted.
         if symbol["cls"] == "multiRest" and symbol["conf"] > 0.25:
@@ -1019,6 +1085,10 @@ def read_page(image_path: Path) -> str:
     reading = read_revised(symbols, page.width, page.height, read.load_model(paths.EVIDENCE), attention=False,
                            image=page, cands=faint, feats=features)
     grey, layout = np.asarray(page), reading.layout
+    for symbol in layout.syms:
+        if symbol.i in reading.tok and list(symbol.box) in lost:
+            reading.tok[symbol.i]["real"]["p"] = 0.0
+    drop_end_signs(reading)
     fix_accidentals(reading)
     settle_voices(reading)
     texts, marks = [], [
