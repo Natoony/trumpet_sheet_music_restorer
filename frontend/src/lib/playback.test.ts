@@ -81,6 +81,12 @@ it('goes to the coda the second time', () => {
   expect(order(n, n, at('D.C. al Coda'), sign('<coda/>') + n)).toBe('1234') // the way out was not read
 })
 
+it('never leaves out bars because a sign was misread', () => {
+  expect(order(n, at('Fine'), at('D.C. al Fine'), n, n)).toBe('12345')
+  expect(order(n, at('To Coda'), at('D.C. al Coda'), n, sign('<coda/>') + n)).toBe('12345')
+  expect(order(n, at('D.C. al Fine'), at('Fine'), at('D.S. al Coda'), sign('<coda/>') + n)).toBe('12345')
+})
+
 it('plays repeats once, with their last ending, after going back', () => {
   const first = ending('start', 1) + n + ending('stop', 1, '<repeat direction="backward"/>')
   const second = ending('start', 2) + n + ending('stop', 2)

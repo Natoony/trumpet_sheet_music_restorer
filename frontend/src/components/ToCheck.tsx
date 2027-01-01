@@ -46,7 +46,8 @@ export function ToCheck({ items }: { items: BarsToCheck[] }) {
 const barName = (bar: string) => (bar === '0' ? 'the pickup' : `bar ${bar}`)
 
 /** Every bar by number, because a list to work through is no use cut short. */
-export function barList(bars: number[]) {
+export function barList(saved: (number | string)[]) {
+  const bars = saved.map(Number) // some are saved as text
   const numbered = bars.filter(Boolean)
   const numbers = numbered.length ? `${numbered.length === 1 ? 'bar' : 'bars'} ${numbered.join(', ')}` : ''
   const text = [bars.includes(0) && 'the pickup', numbers].filter(Boolean).join(' and ')

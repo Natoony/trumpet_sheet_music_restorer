@@ -116,7 +116,10 @@ interface Jump {
   coda?: [number, number]
 }
 
-/** The first D.C. or D.S. that can be followed. One whose segno, Fine or coda was not read is passed over, so no music is lost. */
+/**
+ * The first D.C. or D.S. that can be followed. One whose segno, Fine or coda was not read is passed over, and so is
+ * one that would leave bars with notes unplayed, so no music is lost.
+ */
 function findJump(measures: Element[]): Jump | undefined {
   const closed = (i: number) => /light-light|light-heavy/.test(measures[i].querySelector('bar-style')?.textContent ?? '') || !!measures[i].querySelector('repeat[direction="backward"]')
   // Words at the end of a bar reach over the next one, and the reader can give them to its first note.
@@ -137,12 +140,14 @@ function findJump(measures: Element[]): Jump | undefined {
   const target = [...codas, ...signs('words', /^\W*coda\b/i)].reduce((last, { start }) => Math.max(last, start), -1)
   const leave = [...signs('words', /^\W*to\s*coda\b/i), ...codas].find(({ start }) => start < target)
 
+  const hasNotes = (first: number, end?: number) => measures.slice(first, end).some((measure) => measure.querySelector('note > pitch'))
+
   for (const { end: at, text } of signs('words', /^\W*(d\W*[cs]\b|da capo|dal segno)/i)) {
     const to = /^\W*(d\W*c\b|da)/i.test(text) ? 0 : segno?.start
     if (to === undefined || to > at) continue
     const within = (bar: number) => bar >= to && bar <= at
-    const coda: Jump['coda'] = leave && within(leave.end) && target > at ? [leave.end, target] : undefined
-    const fine = fines.find(({ end }) => within(end))?.end
+    const coda: Jump['coda'] = leave && within(leave.end) && target > at && !hasNotes(at + 1, target) ? [leave.end, target] : undefined
+    const fine = hasNotes(at + 1) ? undefined : fines.find(({ end }) => within(end))?.end
     if (/coda/i.test(text)) {
       if (coda) return { at, to, coda }
     } else if (fine !== undefined || !/fine/i.test(text)) return { at, to, fine, coda: fine === undefined ? coda : undefined }

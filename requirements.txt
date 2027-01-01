@@ -1,6 +1,7 @@
 opencv-python
 numpy
 pymupdf
+pillow
 music21
 streamlit
 
