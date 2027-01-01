@@ -87,6 +87,14 @@ final class AppUITests: XCTestCase {
         page.buttons["Restore this page"].tap()
         find(page.buttons["Save PDF"], "the score was not finished")
         photograph("finished score")
+        let composer = page.textFields["Composer"]
+        type("B. Writer", into: composer)
+        if keyboard.exists {
+            photograph("naming the composer")
+            XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY, "the composer is behind the keyboard")
+        }
+        composer.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 20), "the keyboard stayed up after naming the composer")
         tap(page.buttons["Play the score"])
         let bar = NSPredicate(format: "label MATCHES 'Pickup|Bar [0-9]+'")
         find(page.staticTexts.matching(bar).firstMatch, "the score did not play")
