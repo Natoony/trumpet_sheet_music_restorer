@@ -17,12 +17,19 @@ On Windows:
 py -3.14 -m venv copista-venv
 copista-venv\Scripts\python -m pip install torch==2.16.0 torchvision --index-url https://download.pytorch.org/whl/cpu
 copista-venv\Scripts\python -m pip install -e "git+https://github.com/kobimusic/copisteria@9d7583ff83e365b189eca52ba8d162a53f3ed848#egg=copisteria"
+copista-venv\Scripts\python -m pip install onnxruntime==1.32.0
 ```
 
 On Linux, use `python3 -m venv copista-venv` and `copista-venv/bin/python` instead.
 
-The first scan downloads the two model files (124 MB) and checks them against known checksums. To keep the
+The first scan downloads the model files (137 MB) and checks them against known checksums. To keep the
 environment somewhere else, set `COPISTA_VENV` to its folder.
+
+## The words on the page
+
+The tempo, the composer's name and the words for the player, such as "growl" or "cresc.", are read with PP-OCRv5 mobile by
+[PaddlePaddle](https://github.com/PaddlePaddle/PaddleOCR), under the Apache License 2.0. It runs on `onnxruntime`. Without
+that package, or when its files cannot be downloaded, pages are read without their words.
 
 ## What it does not do
 
@@ -30,4 +37,7 @@ environment somewhere else, set `COPISTA_VENV` to its folder.
 - When the number over a long rest is not clear, the rest is written as one bar and reported.
 - Rehearsal marks are read when they are a number or a single letter in a box. Circled marks, and ones such as AA or A1,
   are left out.
-- The tempo, the composer's name and other words on the page are not read.
+- Words are kept only when most of them are in the list `PLAYING_WORDS` in `_copista_runner.py`, so lyrics, handwriting and
+  unusual instructions are left out.
+- A tempo needs a clear beat note before its number. The composer's name must be at the top right.
+- Slashes through a stem are read only when there are three.

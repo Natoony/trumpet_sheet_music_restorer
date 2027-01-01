@@ -3,6 +3,7 @@
 Usage: python _copista_runner.py page.png out.musicxml
 Runs in the Python that has copisteria; see COPISTA.md for the set-up.
 """
+import copy
 import hashlib
 import os
 import re
@@ -10,6 +11,7 @@ import sys
 import urllib.request
 from fractions import Fraction
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import cv2
 import numpy as np
@@ -19,6 +21,37 @@ WEIGHTS = {
     "small/v7_obj-recall-30m_best.pt": "9f1db282271fb1064461387da4a2e15de14b099c49b619c21429cdc45be85cfe",
 }
 SOURCE = "https://huggingface.co/kobimusic/copista-28m/resolve/main/"
+# The text reader: PP-OCRv5 mobile by PaddlePaddle (Apache License 2.0), which finds lines of text and then reads them.
+TEXT_SOURCE = "https://huggingface.co/PaddlePaddle/"
+TEXT_FILES = {
+    "find.onnx": ("PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+                  "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"),
+    "read.onnx": ("latin_PP-OCRv5_mobile_rec_onnx/resolve/89d3a50e2c27e2e7cceeab0e944c25c807d5db4f/inference.onnx",
+                  "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498"),
+    "read.yml": ("latin_PP-OCRv5_mobile_rec_onnx/resolve/89d3a50e2c27e2e7cceeab0e944c25c807d5db4f/inference.yml",
+                 "0bbe984570f597af3638e50bdf2e8276f3ab26a61966096538b3b0d1849f5c84"),
+}
+# Words that tell a player what to do. A line of text is kept when at least half of its words are here, so that
+# lyrics, handwriting and misread ink stay out.
+SMALL_WORDS = frozenset("a ad al alla all and as col con da dal for hold in ma no non off on one or the tre two with".split())
+PLAYING_WORDS = frozenset("""
+    accel accelerando adagio agitato allargando allegretto allegro andante andantino animato arco assai attacca
+    ballad bell bells bend bis blues brassy breath breathe bright brightly brillante brio brush brushes bucket
+    calando calmly calmo cantabile closed coda colla come cresc crescendo cue cued cup dark deciso decresc
+    decrescendo dim diminuendo div divisi doit dolce dolcissimo doppio drag echo energico ensemble espr espress
+    espressivo expressively fall fast faster fermata fine flowing flutter flz freely funk funky fuoco gently giocoso
+    gioioso gliss glissando gradually grandioso grave grazioso growl hard harmon hat heavily heavy held intenso jazz
+    largamente larghetto largo latin legato leggiero lento light lightly lip lively maestoso marc marcato march
+    marcia meno misterioso moderate moderately moderato molto morendo mosso moto mute muted mysteriously nat
+    naturale open opt optional ord ossia ottava passionato pesante piu pizz pizzicato più play players plunger poco
+    poi prestissimo presto primo quasi rall rallentando rapido relaxed rip rit ritard ritardando riten ritenuto
+    rubato scherzando scoop secco segno segue sempre senza shake short sim simile slow slower slowly smooth smoothly
+    soft softly soli solo sonore sord sordino sost sostenuto spiccato spirito stacc staccato steady stem stopped
+    straight stretto stringendo strong style suave sub subito sul sweetly swing swung tacet tasto tempo ten tenuto
+    tongue tongued tranquillo trem tremolo trill tutta tutti unis unison vaudeville vib vibrato vivace vivo wa wah
+    waltz warm warmly without
+""".split())
+DYNAMICS = frozenset("pppp ppp pp p mp mf f ff fff ffff fp fz sf sfz sffz sfp rf rfz".split())
 QUARTERS = {"breve": Fraction(8), "whole": Fraction(4), "half": Fraction(2), "quarter": Fraction(1), "eighth": Fraction(1, 2),
             "16th": Fraction(1, 4), "32nd": Fraction(1, 8), "64th": Fraction(1, 16), "128th": Fraction(1, 32)}
 ALTERATION = {"accid_flat": -1, "accid_natural": 0, "accid_sharp": 1, "accid_dsharp": 2, "accid_dflat": -2}
@@ -214,15 +247,15 @@ LETTERS = {
 }
 
 
-def fetch_weights(folder: Path) -> None:
+def fetch_weights(folder: Path, files: dict) -> None:
     """Downloads the model files that are missing, and keeps only files with the expected checksum."""
-    for name, checksum in WEIGHTS.items():
+    for name, (address, checksum) in files.items():
         target = folder / name
         if target.is_file():
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         print(f"[copista] Downloading {name} ...", flush=True)
-        with urllib.request.urlopen(SOURCE + name, timeout=60) as reply:
+        with urllib.request.urlopen(address, timeout=60) as reply:
             data = reply.read()
         if hashlib.sha256(data).hexdigest() != checksum:
             raise RuntimeError(f"The model file {name} did not arrive intact.")
@@ -499,8 +532,316 @@ def rehearsal_marks(layout, image: np.ndarray) -> list:
     return marks
 
 
+class TextReader:
+    """Finds the lines of text on a page and reads them."""
+
+    def __init__(self, folder: Path):
+        import onnxruntime
+
+        fetch_weights(folder, {name: (TEXT_SOURCE + path, checksum) for name, (path, checksum) in TEXT_FILES.items()})
+        options = onnxruntime.SessionOptions()
+        options.log_severity_level = 3
+        self.finder, self.reader = (onnxruntime.InferenceSession(str(folder / name), options, ["CPUExecutionProvider"])
+                                    for name in ("find.onnx", "read.onnx"))
+        listed = (folder / "read.yml").read_text(encoding="utf-8").split("character_dict:\n")[1]
+        listed = [line[4:] for line in listed.splitlines() if line.startswith("  - ")]
+        # Only quotes are written in quotes. The first place means "nothing here".
+        self.characters = [""] + ["'" if c == "''''" else c.strip("'\"") or c[1:2] for c in listed] + [" "]
+
+    def find(self, page: np.ndarray, scale: float) -> list:
+        """The boxes around the lines of text."""
+        tall, wide = (max(32, round(side * scale / 32) * 32) for side in page.shape)
+        small = cv2.resize(page, (wide, tall), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        picture = np.stack([(small - mean) / spread for mean, spread in
+                            ((0.485, 0.229), (0.456, 0.224), (0.406, 0.225))])[None].astype(np.float32)
+        sure = self.finder.run(None, {"x": picture})[0][0, 0]
+        boxes = []
+        for outline in cv2.findContours((sure > 0.3).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(outline)
+            if min(w, h) < 4 or sure[y:y + h, x:x + w].mean() < 0.4:
+                continue
+            edge = 0.75 * w * h / (w + h)  # the model marks only the core of a line
+            boxes.append([max(0, x - edge) * page.shape[1] / wide, max(0, y - edge) * page.shape[0] / tall,
+                          (x + w + edge) * page.shape[1] / wide, (y + h + edge) * page.shape[0] / tall])
+        return boxes
+
+    def read(self, page: np.ndarray, box: list) -> tuple:
+        """The text in a box, and how sure that is from 0 to 1."""
+        x1, y1, x2, y2 = (max(0, int(side)) for side in box)
+        line = page[y1:y2, x1:x2]
+        if min(line.shape) < 4:
+            return "", 0.0
+        line = cv2.resize(line, (max(48, round(48 * line.shape[1] / line.shape[0])), 48),
+                          interpolation=cv2.INTER_AREA if line.shape[0] > 48 else cv2.INTER_LINEAR)
+        picture = np.repeat((line.astype(np.float32) / 127.5 - 1)[None, None], 3, axis=1)
+        sure = self.reader.run(None, {"x": picture})[0][0]
+        best = sure.argmax(axis=1)
+        kept = [i for i, c in enumerate(best) if c and (i == 0 or c != best[i - 1])]
+        text = "".join(self.characters[best[i]] for i in kept).strip()
+        return text, float(sure[kept, best[kept]].mean()) if kept else 0.0
+
+
+def read_lines(reader: TextReader, page: np.ndarray, reading) -> list:
+    """Every line of text on the page that reads clearly, as (text, box)."""
+    space = float(np.median([staff.sp for staff in reading.layout.staves]))
+    # Each size misses a few words that the other one finds.
+    boxes = [box for size in (10, 12) for box in reader.find(page, size / space)]
+    # copisteria also sees words such as "cresc.", without reading them.
+    edge = 0.25 * space
+    boxes += [[s.box[0] - edge, s.box[1] - edge, s.box[2] + edge, s.box[3] + edge] for s in reading.layout.syms
+              if s.staff >= 0 and s.i in reading.tok and reading.tok[s.i]["cls"]["v"] == "dynam"]
+    lines = []
+    for box in boxes:
+        text, sure = reader.read(page, box) if box[2] - box[0] > 1.5 * space else ("", 0)
+        # The reader doubts the note of a tempo, because that is not a letter.
+        if sure > (0.75 if re.search(r"=\s*\d{2,3}\)?$", text) else 0.85):
+            lines.append((text, box))
+    return lines
+
+
+def overlap(one: list, other: list) -> bool:
+    """Whether two boxes share more than half of the smaller one."""
+    area = lambda box: max(0, box[2] - box[0]) * max(0, box[3] - box[1])
+    shared = [max(one[0], other[0]), max(one[1], other[1]), min(one[2], other[2]), min(one[3], other[3])]
+    return shared[0] < shared[2] and area(shared) > min(area(one), area(other)) / 2
+
+
+def words_in(text: str) -> list:
+    return re.findall(r"[^\W\d_]+", text.lower())
+
+
+def playing_words(lines: list, taken: list) -> list:
+    """The words for the player, such as "growl" or "cresc.", as text boxes for copisteria's writer."""
+    found = []
+    for text, box in lines:
+        text = re.sub(r"(^|\s)\d+$", "", text)  # a rehearsal mark next to the word
+        text = " ".join(word for word in text.split() if word not in DYNAMICS)
+        words = words_in(text)
+        known = [word for word in words if word in PLAYING_WORDS]
+        small = [word for word in words if word in SMALL_WORDS]
+        if len("".join(words)) < 3 or not known or 2 * len(known + small) < len(words):
+            continue
+        if not any(overlap(box, other) for other in taken + [item["xyxy"] for item in found]):
+            found.append({"text": text, "role": "words", "xyxy": box})
+    return found
+
+
+def composer_name(lines: list, staves: list) -> str:
+    """The name at the top right, above the first staff."""
+    first = min(staves, key=lambda staff: staff.y0)
+    wide = first.x1 - first.x0
+    for text, box in sorted(lines, key=lambda line: line[1][1]):
+        if box[3] > first.y0 or box[0] < first.x0 + 0.45 * wide or box[2] < first.x1 - 0.2 * wide:
+            continue
+        if re.match(r"(arr|trans|words by|lyrics|text|edited|ed\b)", text, re.I):
+            return ""  # the names from here on are not the composer's
+        text = re.sub(r"^((words and )?music by|composed by|by)[\s:]+", "", text, flags=re.I)
+        text = re.sub(r"\s*[(\[]?\s*(b\.\s*)?\d{4}.*$", "", text).strip(" ,-")
+        if re.fullmatch(r"(trad(itional)?|anon(ymous)?)\.?", text, re.I):
+            return text
+        names = text.split()
+        if len(names) > 1 and len(words_in(text)) > 1 and not re.search(r"\d", text) and \
+                all(name[0].isupper() or name in ("and", "de", "der", "di", "da", "van", "von", "la", "le", "&") for name in names) \
+                and not re.search(r"trumpet|cornet|horn\b|clarinet|sax|flute|oboe|bassoon|trombone|tuba|euphonium|violin|"
+                                  r"viola|cello|bass\b|guitar|piano|score|part\b|grade|band\b", text, re.I) \
+                and not all(word in PLAYING_WORDS for word in words_in(text)):
+            return text
+    return ""
+
+
+def beat_note(page: np.ndarray, box: list) -> tuple:
+    """The note before the "=" of a tempo, as (its MusicXML type, dots), or None when it is not clear."""
+    x1, y1, x2, y2 = box
+    tall = y2 - y1
+    left, top = max(0, int(x1 - 1.5 * tall)), max(0, int(y1 - 0.3 * tall))
+    area = page[top:int(y2 + 0.1 * tall), left:int(x2)]
+    ink = cv2.threshold(area, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    count, labels, sizes, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    edge = ink.shape[0]
+    shapes = sorted(((*map(int, sizes[i][:4]), i) for i in range(1, count)
+                     if sizes[i][1] > 0 and sizes[i][1] + sizes[i][3] < edge and sizes[i][3] > 0.05 * tall), reverse=True)
+    # From the right: the digits, the "=" (one or two flat bars), perhaps a dot, and the note.
+    bar = next((n for n, (x, y, w, h, _) in enumerate(shapes) if w > max(1.3 * h, 0.15 * tall) and h < 0.3 * tall
+                and 0.6 * tall < y + h / 2 < 1.15 * tall), 0)
+    digits = [h for x, y, w, h, _ in shapes[:bar] if h > 0.25 * tall]
+    if not digits:
+        return None
+    digit, equals, dots = float(np.median(digits)), shapes[bar][0], 0
+    for x, y, w, h, i in shapes[bar + 1:]:
+        if equals - x > 2.5 * digit:
+            break
+        if h < 0.45 * digit and 0.6 * h < w < 1.6 * h and h > 0.1 * digit:
+            dots += 1
+        if h < 1.2 * digit:
+            continue
+        shape = labels[y:y + h, x:x + w] == i
+        head = shape[-max(3, round(0.3 * digit)):]
+        columns = np.nonzero(head.any(axis=0))[0]
+        stem = int(shape[round(0.15 * h):round(0.5 * h)].sum(axis=0).argmax())
+        # The stem stands at the right of the head. Brackets and letters have no such head.
+        if stem < 0.25 * digit or dots > 1 or columns[0] > 0.2 * digit:
+            return None
+        flag = w - stem > 0.35 * digit
+        middle = shape[-round(0.55 * digit):, :max(1, stem - 1)]
+        rows = np.nonzero(middle.sum(axis=1) > 0.3 * stem)[0]
+        filled = middle[rows.min():rows.max() + 1].mean() if len(rows) else 0
+        if flag:
+            return ("eighth", dots) if filled > 0.5 else None
+        return ("quarter" if filled > 0.6 else "half", dots)
+    return None
+
+
+def read_tempos(page: np.ndarray, lines: list, staves: list) -> list:
+    """The tempos above the staves, such as "Fast (q = 144)", as (box, MusicXML)."""
+    found = []
+    for text, box in lines:
+        tempo = re.fullmatch(r"(?:(.*?)[\s(\[]+|)\S{0,2}\s*[=\-\u2013\u2014]\s*(?:ca?\.?\s*)?(\d{2,3})\s*[)\]]?\.?", text)
+        below = [staff for staff in staves if 0 < staff.y0 - box[3] + staff.sp < 10 * staff.sp]
+        if not tempo or not below or not 30 <= int(tempo[2]) <= 300 or any(overlap(box, other) for other, _ in found):
+            continue
+        note = beat_note(page, box)
+        if note is None:
+            continue
+        words, boxes = (tempo[1] or "").strip(" (["), [box]
+        if not words:
+            # The name of the tempo can stand over, under or before the number.
+            near = [(other, its) for other, its in lines if len(words_in(other)) and not re.search(r"\d|=", other)
+                    and abs(its[1] - box[1]) < 1.6 * (box[3] - box[1]) and its[2] > box[0] - 6 * (box[3] - box[1])
+                    and its[0] < box[2] + (box[3] - box[1]) and len("".join(words_in(other))) > 2]
+            if near:
+                words, its = near[0]
+                boxes.append(its)
+        kind, dots = note
+        beats = QUARTERS[kind] * (Fraction(3, 2) if dots else 1) * int(tempo[2])
+        found.append((box, '<direction placement="above">'
+                      + (f"<direction-type><words>{escape(words)}</words></direction-type>" if words else "")
+                      + f"<direction-type><metronome><beat-unit>{kind}</beat-unit>{'<beat-unit-dot/>' * dots}"
+                      f'<per-minute>{tempo[2]}</per-minute></metronome></direction-type><sound tempo="{float(beats):g}"/></direction>'))
+        found.extend((other, "") for other in boxes[1:])
+    return found
+
+
+def place_tempos(tempos: list, layout) -> list:
+    """The tempos as marks: (staff, bar, MusicXML)."""
+    marks = []
+    for box, direction in tempos:
+        below = [(staff.y0, index) for index, staff in enumerate(layout.staves) if staff.y0 > box[3] - staff.sp and staff.bars]
+        if direction and below:
+            index = min(below)[1]
+            bars = range(len(layout.staves[index].bars))
+            marks.append((index, min(bars, key=lambda bar: abs(layout.bar_box(index, bar)[0] - box[0])), direction))
+    return marks
+
+
+def drawn_slashes() -> list:
+    """Drawings of three slashes through a stem, 10 dots to a staff space, as different fonts print them."""
+    drawings, fine = [], 40
+    for period in (0.72, 0.85, 1.0):
+        for width in (1.2, 1.5):
+            for slope in (0.35, 0.6):
+                drawing = np.zeros((int((2 * period + 2) * fine), 3 * fine), np.float32)
+                middle, side, half = 1.5 * fine, width / 2 * fine, 0.21 * fine
+                cv2.rectangle(drawing, (int(middle - 0.06 * fine), 0), (int(middle + 0.06 * fine), len(drawing)), 1, -1)
+                for y in ((1 + i * period) * fine for i in range(3)):
+                    low, high = y + slope * side, y - slope * side
+                    cv2.fillPoly(drawing, [np.int32([[middle - side, low - half], [middle + side, high - half],
+                                                     [middle + side, high + half], [middle - side, low + half]])], 1)
+                drawings.append(cv2.resize(drawing, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA))
+    return drawings
+
+
+def slashed_notes(reading, page: np.ndarray) -> list:
+    """The notes with three slashes through the stem: flutter tonguing, or a tremolo."""
+    # shortcut: three slashes only. One or two would need a check of their own against beams and other marks.
+    layout, tokens = reading.layout, reading.tok
+    drawings, smooth, found = drawn_slashes(), {}, []
+    bare = np.zeros((37, 30), np.float32)
+    bare[:, 14:16] = 1
+    # The flags of a 32nd note look like slashes.
+    notes = [s for s in layout.syms if s.staff >= 0 and s.i in tokens and tokens[s.i]["real"]["p"] >= 0.5
+             and re.fullmatch("note_(whole|half|quarter|eighth|16th)", tokens[s.i]["cls"]["v"])]
+    # Print that shows through from the back of the page is much fainter than the notes.
+    heads = [255 - int(page[int(s.cy), int(s.cx)]) for s in notes if not re.search("whole|half", tokens[s.i]["cls"]["v"])]
+    faint = 0.4 * float(np.median(heads)) if heads else 80
+    for s in notes:
+        space = layout.staves[s.staff].sp
+        size = round(space)
+        if size not in smooth:
+            smooth[size] = cv2.GaussianBlur(255 - page, (0, 0), size / 20)
+        fit = 0
+        for x, y in ((s.box[2] - 1, s.cy - 5.2 * space), (s.box[0] + 1, s.cy + 0.2 * space)):  # stem up, stem down
+            scale = 10 / space
+            move = np.float32([[scale, 0, 18 - x * scale], [0, scale, -y * scale]])
+            around = np.maximum(cv2.warpAffine(smooth[size], move, (36, 50)).astype(np.float32) - faint, 0)
+            fits = lambda drawing: float(cv2.matchTemplate(around, drawing, cv2.TM_CCOEFF_NORMED).max())
+            best = max(map(fits, drawings))
+            if best > fits(bare):  # a stem without slashes fits the bare stem better
+                fit = max(fit, best)
+        # On the test pages, slashes fit from 0.55 up, and everything else up to 0.45.
+        if fit > 0.5:
+            found.append(s)
+    return found
+
+
+def add_slashes(reading, page: np.ndarray) -> None:
+    """Gives the slashed notes a mark that copisteria's writer puts on them."""
+    from copisteria import write
+
+    write.ORNAMENT["slashes"] = "tremolo"
+    for note in slashed_notes(reading, page):
+        mark = copy.copy(note)
+        mark.i, mark.cls, mark.attrs = len(reading.layout.syms), "slashes", {}
+        reading.layout.syms.append(mark)
+        reading.tok[mark.i] = {"real": {"v": True, "p": 1.0}, "cls": {"v": "slashes", "p": 1.0}}
+
+
+def check_dynamics(reader: TextReader, reading, page: np.ndarray, lines: list, words: list) -> None:
+    """Drops a dynamic that is a letter of a word or the number over a long rest, and looks again for an sffz."""
+    layout, tokens = reading.layout, reading.tok
+    for s in layout.syms:
+        name = tokens[s.i]["cls"]["v"] if s.staff >= 0 and s.i in tokens else ""
+        if not name.startswith("dynam_"):
+            continue
+        in_word = any(box[0] < s.cx < box[2] and box[1] < s.cy < box[3] and name[6:] not in text.split()
+                      for text, box in lines if any(box is word for word in words))
+        texts = []
+        for edge in (0.1, 0.25, 0.4, 0.6):
+            edge *= layout.staves[s.staff].sp
+            texts.append(reader.read(page, [s.box[0] - edge, s.box[1] - edge, s.box[2] + edge, s.box[3] + edge])[0])
+        if in_word or all(text.isdigit() for text in texts):
+            tokens[s.i]["real"]["p"] = 0.0
+        # The detector takes sffz for sfz, sfp or fff. No other dynamic has read as "sff" on the test pages.
+        elif any(text.startswith("sff") for text in texts):
+            tokens[s.i]["cls"]["v"] = "dynam_sffz"
+
+
+def group_sextuplets(reader: TextReader, reading, page: np.ndarray) -> None:
+    """Six notes under a printed 6 are one group, where the model can see two triplets."""
+    layout, tokens = reading.layout, reading.tok
+    real = lambda s: s.i in tokens and tokens[s.i]["real"]["p"] >= 0.5
+    for number in [s for s in layout.syms if s.staff >= 0 and real(s) and tokens[s.i]["cls"]["v"] == "tupletNum"]:
+        space = layout.staves[number.staff].sp
+        edge = 0.3 * space
+        box = number.box
+        if reader.read(page, [box[0] - edge, box[1] - edge, box[2] + edge, box[3] + edge])[0] != "6":
+            continue
+        notes = sorted((s for s in layout.syms if (s.staff, s.bar) == (number.staff, number.bar) and real(s)
+                        and tokens[s.i]["cls"]["v"].startswith("note_") and tokens[s.i]["grace"]["v"] == "none"),
+                       key=lambda s: s.cx)
+        groups = [notes[i:i + 6] for i in range(len(notes) - 5)]
+        groups = [group for group in groups if len({tokens[s.i]["cls"]["v"] for s in group}) == 1
+                  and all(b.cx - a.cx > 0.5 * space for a, b in zip(group, group[1:]))]
+        away = lambda group: abs((group[0].cx + group[-1].cx) / 2 - number.cx)
+        group = min(groups, key=away, default=None)
+        if group and away(group) < 1.5 * space:
+            for s in group:
+                tokens[s.i]["tup"]["v"] = "6/4"
+                if "tup_p" in tokens[s.i]:
+                    tokens[s.i]["tup_p"] = np.eye(len(tokens[s.i]["tup_p"]))[4]  # where copisteria lists 6/4
+
+
 def write_marks(score: str, marks: list, layout, counts: list) -> str:
-    """Puts each rehearsal mark at the start of its bar."""
+    """Puts each rehearsal mark or tempo, as (staff, bar, its MusicXML), at the start of its bar."""
     long_rests = {item["bar"]: int(item["text"]) for item in counts}
     parts = score.count("<score-part ")
     numbers, number = {}, 1
@@ -514,11 +855,9 @@ def write_marks(score: str, marks: list, layout, counts: list) -> str:
             # copisteria writes out the bars of a long rest only when the page has a single part.
             number += max(long_rests.get(bar, 1) for bar in bars[column]) if parts == 1 else 1
     if number - 1 != score.count("<measure ") / max(parts, 1):
-        print("[copista] The bars do not add up, so the rehearsal marks were left out.", flush=True)
+        print("[copista] The bars do not add up, so the rehearsal marks and tempos were left out.", flush=True)
         return score
-    for staff, bar, text in marks:
-        direction = ('<direction placement="above"><direction-type>'
-                     f"<rehearsal>{text}</rehearsal></direction-type></direction>")
+    for staff, bar, direction in marks:
         score = re.sub(rf'<measure number="{numbers[staff, bar]}"[^>]*>', lambda m: m[0] + direction, score, count=1)
     return score
 
@@ -573,6 +912,15 @@ def bar_middles(detector, page: np.ndarray, scale: float, symbols: list) -> tupl
     return [found[i] for i in kept], features[kept]
 
 
+def text_reader(folder: Path):
+    """The text reader, or None: a page without its words is still worth having."""
+    try:
+        return TextReader(folder)
+    except (ImportError, OSError, RuntimeError) as problem:
+        print(f"[copista] The words on the page are not read: {problem}", flush=True)
+        return None
+
+
 def read_page(image_path: Path) -> str:
     import torch
     from PIL import Image
@@ -585,7 +933,7 @@ def read_page(image_path: Path) -> str:
     from copisteria.revise import read_revised
     from copisteria.vision.page.staves import find_staves
 
-    fetch_weights(paths.MODELS)
+    fetch_weights(paths.MODELS, {name: (SOURCE + name, checksum) for name, checksum in WEIGHTS.items()})
     page = Image.open(image_path).convert("L")
     long_side = max(page.size)
     detector = detect.Detector()
@@ -608,12 +956,29 @@ def read_page(image_path: Path) -> str:
             symbol["conf"] = 0.95
     reading = read_revised(symbols, page.width, page.height, read.load_model(paths.EVIDENCE), attention=False,
                            image=page, cands=faint, feats=features)
+    grey, layout = np.asarray(page), reading.layout
     fix_accidentals(reading)
     settle_voices(reading)
+    texts, marks = [], [
+        (staff, bar, f'<direction placement="above"><direction-type><rehearsal>{name}</rehearsal></direction-type></direction>')
+        for staff, bar, name in rehearsal_marks(layout, grey)]
+    reader = text_reader(paths.MODELS / "text") if layout.staves else None
+    if reader:
+        lines = read_lines(reader, grey, reading)
+        tempos = read_tempos(grey, lines, layout.staves)
+        texts = playing_words(lines, [box for box, _ in tempos])
+        check_dynamics(reader, reading, grey, lines, [item["xyxy"] for item in texts])
+        group_sextuplets(reader, reading, grey)
+        marks += place_tempos(tempos, layout)
+        composer = composer_name(lines, layout.staves)
+        if composer:
+            texts.append({"text": composer, "role": "pgHead_composer", "xyxy": [0, 0, 0, 0]})
     settle_lengths(reading)
-    counts, unclear = rest_counts(reading, np.asarray(page))
-    score = write.write(reading, texts=counts, image=page)
-    score = write_marks(score, rehearsal_marks(reading.layout, np.asarray(page)), reading.layout, counts)
+    add_slashes(reading, grey)
+    counts, unclear = rest_counts(reading, grey)
+    score = write.write(reading, texts=counts + texts, image=page)
+    score = re.sub(r"<tremolo\s*/>", '<tremolo type="single">3</tremolo>', score)
+    score = write_marks(score, marks, layout, counts)
     if unclear:
         # score_builder reports this to the player.
         field = f'<miscellaneous><miscellaneous-field name="uncounted-rests">{unclear}</miscellaneous-field></miscellaneous>'

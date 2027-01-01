@@ -634,6 +634,10 @@ def build_score(
     measures: List[dict] = []
     for index, page in enumerate(xml_paths):
         paths = page if isinstance(page, (list, tuple)) else [page]
+        if index == 0 and not composer:
+            # oemer signs its files as if it were the composer.
+            composer = next((c.text for p in paths for c in load_musicxml(p).iterfind("identification/creator[@type='composer']")
+                             if c.text and "Oemer" not in c.text), None)
         readings = [read_page(p, index + 1, instrument, notice) for p in paths]
         readings = [r for r in readings if r]
         settle_keys(readings)

@@ -12,7 +12,8 @@ import soundfile
 
 import restore_score
 from _copista_runner import (
-    DIGITS, LETTERS, bar_middles, fix_accidentals, read_number, rehearsal_marks, settle_lengths, settle_voices,
+    DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, fix_accidentals, group_sextuplets,
+    place_tempos, playing_words, read_number, read_tempos, rehearsal_marks, settle_lengths, settle_voices, slashed_notes,
     write_marks,
 )
 from app.audio.transcription import pitch_changes, transcribe_audio_file
@@ -359,6 +360,7 @@ def test_boxed_marks_are_read_and_open_their_bars(texts):
 
     # The second bar is a long rest of five, so the last printed bar is the seventh.
     rest = [{"text": "5", "bar": (0, 1)}]
+    marks = [(staff, bar, f"<rehearsal>{text}</rehearsal>") for staff, bar, text in marks]
     score = "<part-list><score-part id='P1'/></part-list>" + "".join(f'<measure number="{n}"></measure>' for n in range(1, 8))
     written = write_marks(score, marks, layout, rest)
     opened = [m.split('"')[0] for m in written.split('<measure number="')[1:] if "<rehearsal>" in m]
@@ -417,3 +419,106 @@ def test_a_gap_after_the_last_note_of_a_beam_is_a_note_read_too_short(tmp_path, 
     assert [n.findtext("type") for n in score.iter("note")] == kinds
     assert text in score.findtext(".//miscellaneous-field")
     assert (score.find(".//beam[@number='2']") is None) == (beam == "end")
+
+
+STAFF = SimpleNamespace(sp=16, x0=50, x1=950, y0=200, y1=264, bars=[0, 1])
+
+
+def test_only_words_for_the_player_are_kept():
+    lines = [(text, [100, 50 * i, 300, 50 * i + 40]) for i, text in enumerate([
+        "flutter 40", "(Wa-wa Mute)", "piu ff", "cresc.", "Evening Songs", "one and all", "my love you do me wrong",
+        "growl", "ff", "Printed in U.S"])]
+    assert [item["text"] for item in playing_words(lines, [lines[7][1]])] == ["flutter", "(Wa-wa Mute)", "piu", "cresc."]
+
+
+@pytest.mark.parametrize("texts,name", [
+    (["CLARA SCHUMANN", "Transcribed by", "ADA LOVELACE"], "CLARA SCHUMANN"),
+    (["Arr. by", "Ada Lovelace"], ""),
+    (["Music by W. C. Handy"], "W. C. Handy"),
+    (["Gustav Holst (1874-1934)"], "Gustav Holst"),
+    (["Solo Cornet", "Grade 4", "Ludwig van Beethoven"], "Ludwig van Beethoven"),
+])
+def test_the_composer_is_the_name_at_the_top_right(texts, name):
+    lines = [("My Title", [400, 5, 600, 30])] + [(text, [700, 40 * i, 940, 40 * i + 30]) for i, text in enumerate(texts, 1)]
+    assert composer_name(lines, [STAFF]) == name
+
+
+@pytest.mark.parametrize("kind,dotted,written,tempo", [
+    ("quarter", False, "Fast (d=144)", "144"), ("half", False, "Fast ( =96", "192"), ("quarter", True, "Fast J.=72", "108"),
+])
+def test_a_tempo_is_read_with_its_beat(kind, dotted, written, tempo):
+    page = np.full((400, 1000), 255, np.uint8)
+    box = [100, 100, 330, 140]
+    cv2.ellipse(page, (210, 128), (9, 6), -20, 0, 360, 0, -1 if kind == "quarter" else 2)
+    cv2.line(page, (218, 126), (218, 92), 0, 2)
+    if dotted:
+        cv2.circle(page, (229, 129), 3, 0, -1)
+    for y in (117, 125):
+        cv2.line(page, (242, y), (258, y), 0, 2)
+    for x in (270, 290, 310):
+        cv2.rectangle(page, (x, 110), (x + 10, 132), 0, 3)
+    layout = SimpleNamespace(staves=[STAFF], bar_box=lambda staff, bar: (50 + 450 * bar, 200, 500 + 450 * bar, 264))
+    (staff, bar, xml), = place_tempos(read_tempos(page, [(written, box)], [STAFF]), layout)
+    direction = ET.fromstring(xml)
+    assert (staff, bar) == (0, 0)
+    assert direction.findtext(".//words") == "Fast"
+    assert direction.findtext(".//beat-unit") == kind
+    assert direction.find("sound").get("tempo") == tempo
+
+
+def test_no_tempo_is_made_up_when_its_note_is_not_clear():
+    page = np.full((400, 1000), 255, np.uint8)
+    assert read_tempos(page, [("Fast -144", [100, 100, 330, 140])], [STAFF]) == []
+
+
+@pytest.mark.parametrize("seen,said,real,name", [
+    ("dynam_sfp", "sffz", True, "dynam_sffz"), ("dynam_p", "2", False, "dynam_p"), ("dynam_mf", "mf", True, "dynam_mf"),
+])
+def test_dynamics_are_checked_against_the_printed_text(seen, said, real, name):
+    page = reading((seen, 50, 1, {}))
+    page.layout.staves = [STAFF]
+    check_dynamics(SimpleNamespace(read=lambda *_: (said, 1.0)), page, None, [], [])
+    assert (page.tok[1]["real"]["p"] > 0) == real
+    assert page.tok[1]["cls"]["v"] == name
+
+
+def test_a_dynamic_inside_a_word_is_dropped():
+    page = reading(("dynam_p", 50, 1, {}))
+    page.layout.staves = [STAFF]
+    box = [30, 80, 90, 120]
+    check_dynamics(SimpleNamespace(read=lambda *_: ("p", 1.0)), page, None, [("open", box)], [box])
+    assert page.tok[1]["real"]["p"] == 0
+
+
+@pytest.mark.parametrize("digit,group", [("6", "6/4"), ("3", "3/2")])
+def test_six_notes_under_a_six_are_one_group(digit, group):
+    page = reading(*[("note_16th", 20 * i, 1, {"tuplet": "3/2"}) for i in range(1, 7)], ("tupletNum", 70, 1, {}))
+    page.layout.staves = [STAFF]
+    for i in range(1, 7):
+        page.tok[i]["grace"] = {"v": "none"}
+    group_sextuplets(SimpleNamespace(read=lambda *_: (digit, 1.0)), page, None)
+    assert {page.tok[i]["tup"]["v"] for i in range(1, 7)} == {group}
+
+
+def test_three_slashes_through_a_stem_are_found():
+    canvas = np.full((300, 300), 255, np.uint8)
+    page = reading(("note_quarter", 80, 1, {"y": 200, "wide": 20}), ("note_quarter", 200, 1, {"y": 200, "wide": 20}))
+    page.layout.staves = [STAFF]
+    for x in (90, 210):
+        cv2.line(canvas, (x, 200), (x, 130), 0, 2)
+        cv2.ellipse(canvas, (x - 10, 200), (10, 7), -20, 0, 360, 0, -1)
+    drawing = cv2.resize(drawn_slashes()[5], None, fx=1.6, fy=1.6)
+    tall, wide = drawing.shape
+    spot = canvas[135:135 + tall, 90 - wide // 2:90 - wide // 2 + wide]
+    spot[:] = np.minimum(spot, 255 - 255 * drawing)
+    assert [s.cx for s in slashed_notes(page, canvas)] == [80]
+
+
+@pytest.mark.parametrize("given,kept", [(None, "Ada Lovelace"), ("Me", "Me")])
+def test_the_printed_composer_is_used_when_none_was_given(tmp_path, given, kept):
+    (tmp_path / "page.musicxml").write_text(
+        '<score-partwise><identification><creator type="composer">Ada Lovelace</creator></identification><part id="P1">'
+        "<measure number='1'><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type>"
+        "</note></measure></part></score-partwise>")
+    score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune", given)).getroot()
+    assert [c.text for c in score.iter("creator")] == [kept]
