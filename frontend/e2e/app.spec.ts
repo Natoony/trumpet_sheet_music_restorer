@@ -100,8 +100,14 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   await expect(page.getByRole('combobox', { name: 'Show for' })).toHaveValue('Alto saxophone')
   const saved = page.waitForResponse((response) => response.request().method() === 'PATCH')
   await page.getByLabel('Composer').fill('B. Writer')
+  await page.route('**/api/v1/jobs/*', async (route) => {
+    // Held back for a moment: the old copy must not be saved while the new name is on its way.
+    if (route.request().method() === 'PATCH') await expect(page.getByRole('button', { name: 'Save PDF' })).toBeDisabled()
+    await route.continue()
+  })
   await page.getByLabel('Composer').press('Enter')
   await saved
+  await expect(page.getByRole('button', { name: 'Save PDF' })).toBeEnabled()
   await page.reload()
   await expect(page.getByLabel('Composer')).toHaveValue('B. Writer')
   await chooseInstrument(page, 'Show for', 'tuba', 'Tuba')

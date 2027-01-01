@@ -27,13 +27,13 @@ export function ToCheck({ items }: { items: BarsToCheck[] }) {
   return (
     <details open className="border-y border-line py-1">
       <summary className="flex min-h-[44px] cursor-pointer items-center font-semibold">Compare with the page</summary>
-      <ul className="space-y-3 pb-4 pt-1">
+      <ul className="grid gap-x-8 gap-y-3 pb-4 pt-1 sm:grid-cols-2">
         {items.map(({ text, bars }) => (
           <li key={text} className="max-w-prose leading-snug">
             {text}
             {bars.length > 0 && (
               <span className="block text-[0.9375rem] text-ink-soft">
-                {bars.length === 1 ? capital(barName(String(bars[0]))) : `Bars ${listed(bars.map((b) => (b ? String(b) : 'pickup')))}`}
+                {barList(bars)}
               </span>
             )}
           </li>
@@ -44,4 +44,11 @@ export function ToCheck({ items }: { items: BarsToCheck[] }) {
 }
 
 const barName = (bar: string) => (bar === '0' ? 'the pickup' : `bar ${bar}`)
-const capital = (text: string) => text[0].toUpperCase() + text.slice(1)
+
+/** Every bar by number, because a list to work through is no use cut short. */
+export function barList(bars: number[]) {
+  const numbered = bars.filter(Boolean)
+  const numbers = numbered.length ? `${numbered.length === 1 ? 'bar' : 'bars'} ${numbered.join(', ')}` : ''
+  const text = [bars.includes(0) && 'the pickup', numbers].filter(Boolean).join(' and ')
+  return text[0].toUpperCase() + text.slice(1)
+}
