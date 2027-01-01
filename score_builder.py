@@ -255,7 +255,9 @@ def single_line(measure: dict) -> List[dict]:
 
 
 def rests(length: Fraction, onset: Fraction) -> List[dict]:
-    """Splits a gap into ordinary rest values."""
+    """Splits a gap into ordinary rest values. A gap in a triplet stays whole, for complete_tuplets to write."""
+    if length.denominator & (length.denominator - 1):
+        return [make_rest(length, onset, None, 0)]
     out = []
     for value, kind, dots in REST_VALUES:
         while length >= value:
@@ -662,10 +664,10 @@ def build_score(
     measures: List[dict] = []
     for index, page in enumerate(xml_paths):
         paths = page if isinstance(page, (list, tuple)) else [page]
-        if not measures and not composer:
+        if not measures:
             # oemer signs its files as if it were the composer.
-            composer = next((c.text for p in paths for c in load_musicxml(p).iterfind("identification/creator[@type='composer']")
-                             if c.text and "Oemer" not in c.text), None)
+            header = {c.get("type"): c.text for p in paths for c in load_musicxml(p).iterfind("identification/creator")
+                      if c.text and "Oemer" not in c.text}
         readings = [read_page(p, index + 1, instrument, notice) for p in paths]
         readings = [r for r in readings if r]
         if not readings:
@@ -848,10 +850,14 @@ def build_score(
     out_measures[0][0].find("attributes/divisions").text = str(divisions)
 
     score = ET.Element("score-partwise", version="3.1")
-    ET.SubElement(ET.SubElement(score, "work"), "work-title").text = title
+    work = ET.SubElement(score, "work")
+    if header.get("subtitle"):
+        ET.SubElement(work, "work-number").text = header["subtitle"]  # MuseScore prints it under the title
+    ET.SubElement(work, "work-title").text = title
     identification = ET.SubElement(score, "identification")
-    if composer:
-        ET.SubElement(identification, "creator", type="composer").text = composer
+    for kind, name in (("composer", composer or header.get("composer")), ("arranger", header.get("arranger"))):
+        if name:
+            ET.SubElement(identification, "creator", type=kind).text = name
     ET.SubElement(ET.SubElement(score, "part-list"), "score-part", id="P1")
     part = ET.SubElement(score, "part", id="P1")
     part.extend(element for element, _ in out_measures)
