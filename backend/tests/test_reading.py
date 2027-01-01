@@ -11,7 +11,10 @@ import pytest
 import soundfile
 
 import restore_score
-from _copista_runner import DIGITS, bar_middles, fix_accidentals, read_number
+from _copista_runner import (
+    DIGITS, LETTERS, bar_middles, fix_accidentals, read_number, rehearsal_marks, settle_lengths, settle_voices,
+    write_marks,
+)
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
 from oemer_patches import (
@@ -325,3 +328,92 @@ def test_every_triplet_group_is_whole(tmp_path, ratios, marks, expected, added):
     assert ["".join(t.get("type") for t in n.iter("tuplet")) for n in grouped] == expected
     assert sum(int(n.findtext("duration")) for n in score.iter("note")) == 2 * int(score.findtext(".//divisions"))
     assert ("missing a note" in (score.findtext(".//miscellaneous-field") or "")) == added
+
+
+def framed(page, text, x, y):
+    """Prints a boxed mark whose middle is at x."""
+    shapes = LETTERS if text.isalpha() else DIGITS
+    half = 11 * len(text) + 8
+    cv2.rectangle(page, (x - half, y), (x + half, y + 42), 20, 2)
+    for i, character in enumerate(text):
+        dots = np.unpackbits(np.frombuffer(bytes.fromhex(shapes[character][0]), np.uint8)).reshape(24, 16)
+        left = x - 11 * len(text) + 1 + 22 * i
+        page[y + 7:y + 35, left:left + 20][cv2.resize(dots, (20, 28)) > 0] = 20
+
+
+@pytest.mark.parametrize("texts", [("5", "11"), ("8", "36"), ("A", "B"), ("H", "I")])
+def test_boxed_marks_are_read_and_open_their_bars(texts):
+    page = np.full((300, 1000), 230, np.uint8)
+    for y in range(200, 265, 16):
+        page[y:y + 2, 50:950] = 20
+    framed(page, texts[0], 80, 120)
+    framed(page, texts[1], 640, 120)
+    page[130:170, 300:360] = 20  # ink without a frame
+    bars = [(50, 350), (350, 650), (650, 950)]
+    layout = SimpleNamespace(
+        staves=[SimpleNamespace(sp=16, x0=50, x1=950, y0=200, y1=264, bars=[0, 1, 2])],
+        systems=[SimpleNamespace(staves=[0], columns=[[0, 1, 2]])],
+        bar_box=lambda staff, bar: (bars[bar][0], 200, bars[bar][1], 264))
+    marks = sorted(rehearsal_marks(layout, page))
+    assert marks == [(0, 0, texts[0]), (0, 2, texts[1])]
+
+    # The second bar is a long rest of five, so the last printed bar is the seventh.
+    rest = [{"text": "5", "bar": (0, 1)}]
+    score = "<part-list><score-part id='P1'/></part-list>" + "".join(f'<measure number="{n}"></measure>' for n in range(1, 8))
+    written = write_marks(score, marks, layout, rest)
+    opened = [m.split('"')[0] for m in written.split('<measure number="')[1:] if "<rehearsal>" in m]
+    assert opened == ["1", "7"]
+    assert write_marks(score, marks, layout, []) == score  # a count that does not fit is not trusted
+
+
+def reading(*symbols, time="2/4"):
+    """One bar for the repairs: (kind, x, voice, more) for each symbol on it."""
+    syms, tokens = [], {0: {"cls": {"v": "measure"}, "real": {"p": 1.0}, "time": {"v": time}}}
+    for i, (kind, x, voice, more) in enumerate(symbols, 1):
+        wide = more.get("wide", 10)
+        y = more.get("y", 100)
+        syms.append(SimpleNamespace(i=i, staff=0, bar=0, cx=x, cy=y, box=(x - wide / 2, y - 5, x + wide / 2, y + 5),
+                                    attrs={"stem_dir": "down"}))
+        tokens[i] = {"cls": {"v": kind}, "real": {"p": more.get("sure", 1.0)}, "voice": {"v": voice},
+                     "dots": {"v": 0}, "tup": {"v": more.get("tuplet", "none")}}
+    layout = SimpleNamespace(syms=syms, staves=[SimpleNamespace(sp=10, bars=[0])],
+                             systems=[SimpleNamespace(staves=[0])])
+    return SimpleNamespace(layout=layout, tok=tokens)
+
+
+def test_notes_under_one_beam_share_a_voice_and_fill_their_bar():
+    page = reading(
+        ("note_16th", 20, 1, {}), ("note_16th", 40, 1, {"tuplet": "3/2"}), ("note_16th", 60, 1, {}),
+        ("rest_16th", 78, 1, {"y": 60}), ("note_16th", 80, 2, {"tuplet": "3/2"}), ("beam", 50, 1, {"y": 140, "wide": 64}),
+        ("note_quarter", 110, 1, {}))
+    settle_voices(page)
+    assert [page.tok[i]["voice"]["v"] for i in (1, 2, 3, 4, 5, 7)] == [1, 1, 1, 2, 1, 1]
+    settle_lengths(page)
+    assert [page.tok[i]["tup"]["v"] for i in (1, 2, 3, 5)] == ["none"] * 4
+    assert [page.tok[i]["onset"] for i in (1, 2, 3, 5, 7)] == [0, 0.25, 0.5, 0.75, 1]
+
+
+@pytest.mark.parametrize("sure,kept", [(0.6, False), (1.0, True)])
+def test_only_a_doubtful_rest_that_overfills_its_bar_is_dropped(sure, kept):
+    page = reading(("note_eighth", 20, 1, {}), ("note_eighth", 40, 1, {}), ("rest_quarter", 60, 1, {"sure": 0.8}),
+                   ("rest_eighth", 80, 1, {"sure": sure}))
+    settle_lengths(page)
+    assert (page.tok[4]["real"]["p"] > 0) == kept
+    assert page.tok[3]["real"]["p"] == 0.8
+
+
+@pytest.mark.parametrize("beam,kinds,text", [
+    ("end", ["eighth", "eighth", "quarter"], "made longer"),
+    ("continue", ["eighth", "16th", "16th", "quarter"], "could not be read"),
+])
+def test_a_gap_after_the_last_note_of_a_beam_is_a_note_read_too_short(tmp_path, beam, kinds, text):
+    note = ("<note><pitch><step>C</step><octave>5</octave></pitch><duration>{}</duration><type>{}</type>{}</note>").format
+    (tmp_path / "page.musicxml").write_text(
+        '<score-partwise><part id="P1"><measure number="1"><attributes><divisions>4</divisions><time><beats>2</beats>'
+        "<beat-type>4</beat-type></time></attributes>" + note(2, "eighth", '<beam number="1">begin</beam>')
+        + note(1, "16th", f'<beam number="1">{beam}</beam><beam number="2">backward hook</beam>')
+        + "<forward><duration>1</duration></forward>" + note(4, "quarter", "") + "</measure></part></score-partwise>")
+    score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune")).getroot()
+    assert [n.findtext("type") for n in score.iter("note")] == kinds
+    assert text in score.findtext(".//miscellaneous-field")
+    assert (score.find(".//beam[@number='2']") is None) == (beam == "end")

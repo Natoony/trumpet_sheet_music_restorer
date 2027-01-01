@@ -235,7 +235,7 @@ def single_line(measure: dict) -> List[dict]:
     result = []
     for item in line:
         if item["onset"] > end:
-            result.extend(rests(item["onset"] - end, end))
+            result.extend(dict(r, gap=True) for r in rests(item["onset"] - end, end))
         result.extend(g for g in graces if g["onset"] == item["onset"])
         graces = [g for g in graces if g["onset"] != item["onset"]]
         result.append(item)
@@ -456,6 +456,28 @@ def drop_false_dot(line: List[dict], excess: Fraction) -> bool:
         line[index] = dict(item, element=element, duration=item["duration"] - excess)
         for later in range(index + 1, len(line)):
             line[later] = dict(line[later], onset=line[later]["onset"] - excess)
+        return True
+    return False
+
+
+def lengthen_short_note(line: List[dict]) -> bool:
+    """
+    Doubles the last note under a beam when an equal gap follows it, which a full bar does not
+    have. The slashes of a tremolo look like more beams, so its notes are read too short.
+    """
+    for index, (item, after) in enumerate(zip(line, line[1:])):
+        element, double = item["element"], item["duration"] * 2
+        if (item["pitch"] is None or item["grace"] or not after.get("gap") or after["duration"] != item["duration"]
+                or double not in (Fraction(1, 2), Fraction(1, 4)) or element.findtext("beam[@number='1']") != "end"):
+            continue
+        element = copy.deepcopy(element)
+        beams = 1 if double == Fraction(1, 2) else 2
+        for beam in element.findall("beam"):
+            if int(beam.get("number")) > beams:
+                element.remove(beam)
+        remove_children(element, "dot")
+        set_child(element, "type", next(kind for value, kind, _ in REST_VALUES if value == double))
+        line[index:index + 2] = [dict(item, element=element, duration=double)]
         return True
     return False
 
@@ -702,6 +724,10 @@ def build_score(
 
         if measure["length"] > bar and drop_false_dot(line, measure["length"] - bar):
             measure["length"] = bar
+        if measure["length"] == bar and lengthen_short_note(line):
+            notice("A note was too short for its bar, so it was made longer.", label)
+        elif any(n.get("gap") for n in line):
+            notice("Part of the bar could not be read, so a rest was put there.", label)
         if complete_tuplets(line):
             notice("A triplet or similar group was missing a note, so a rest was added.", label)
         measure["length"] = line[-1]["onset"] + line[-1]["duration"]
