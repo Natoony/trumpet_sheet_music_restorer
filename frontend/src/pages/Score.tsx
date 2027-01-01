@@ -141,6 +141,8 @@ function Working({ job }: { job: JobDetail }) {
 }
 
 function Finished({ job }: { job: JobDetail }) {
+  const client = useQueryClient()
+  const composerSaved = useRef(Promise.resolve(true))
   const [params, setParams] = useSearchParams()
   const instrument = instrumentOf(params.get('for')) ?? CONCERT
   const [error, setError] = useState('')
@@ -148,16 +150,22 @@ function Finished({ job }: { job: JobDetail }) {
   const [bpm, setBpm] = useState<number>()
   const path = `/jobs/${job.id}/parts/${instrument.id}`
   const kept = { staleTime: Infinity, placeholderData: keepPreviousData }
-  const pdf = useQuery({ queryKey: ['pdf', path, job.options.composer], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
+  const pdfFor = (composer?: string | null) => ({ queryKey: ['pdf', path, composer], queryFn: () => fetchFile(`${path}/pdf`), staleTime: Infinity })
+  const pdf = useQuery({ ...pdfFor(job.options.composer), ...kept })
   const part = useQuery({ queryKey: ['part', path], queryFn: () => api<PartDetail>(path), ...kept })
   const writing = pdf.isPlaceholderData // the last instrument stays on screen until the new one is ready
 
   const save = async (kind: 'pdf' | 'musicxml') => {
+    // A tap here straight from the Composer field is also what saves the composer. A phone can keep the field focused.
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
     setSaving(kind)
     setError('')
     try {
-      const file = kind === 'pdf' ? pdf.data! : await fetchFile(`${path}/xml`)
-      await saveFile(file, partFilename(job.title, instrument, kind))
+      if (await composerSaved.current) {
+        const { composer } = client.getQueryData<JobDetail>(['job', job.id])!.options
+        const file = kind === 'pdf' ? await client.fetchQuery(pdfFor(composer)) : await fetchFile(`${path}/xml`)
+        await saveFile(file, partFilename(job.title, instrument, kind))
+      }
     } catch (problem) {
       setError(messageOf(problem))
     }
@@ -174,7 +182,7 @@ function Finished({ job }: { job: JobDetail }) {
           onChange={(id) => setParams(id === CONCERT.id ? {} : { for: id }, { replace: true })}
           hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
         />
-        <Composer key={job.options.composer} job={job} />
+        <Composer key={job.options.composer} job={job} onSave={(saved) => { composerSaved.current = saved }} />
       </div>
       <div className="mt-6 flex flex-wrap gap-3">
         <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving || writing || !pdf.data}>
@@ -206,17 +214,19 @@ function Finished({ job }: { job: JobDetail }) {
 }
 
 /** Saved when you leave the field, and printed on the next copy of the score. */
-function Composer({ job }: { job: JobDetail }) {
+function Composer({ job, onSave }: { job: JobDetail; onSave: (saved: Promise<boolean>) => void }) {
   const client = useQueryClient()
   const [error, setError] = useState('')
   const saved = job.options.composer ?? ''
   const save = async (name: string) => {
-    if (name.trim() === saved) return
     setError('')
+    if (name.trim() === saved) return true
     try {
       client.setQueryData(['job', job.id], await api<JobDetail>(`/jobs/${job.id}`, { method: 'PATCH', json: { composer: name } }))
+      return true
     } catch (problem) {
       setError(messageOf(problem))
+      return false
     }
   }
   return (
@@ -226,7 +236,7 @@ function Composer({ job }: { job: JobDetail }) {
         hint="Printed at the top right."
         maxLength={200}
         defaultValue={saved}
-        onBlur={(event) => save(event.target.value)}
+        onBlur={(event) => onSave(save(event.target.value))}
         onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
       />
       {error && <div className="mt-3"><Notice>{error}</Notice></div>}
