@@ -785,7 +785,7 @@ def arranger_credit(lines: list, staves: list) -> str:
         if re.match(r"(arr|trans(cr|\.)|orch|adapt)", text, re.I):
             if not re.search(r"(\bby|^\w+\.?)\s*:?$", text, re.I):
                 return text
-            return f"{text} {after}" if after[:1].isupper() and not NOT_A_NAME.search(after) else ""
+            return f"{text}\n{after}" if after[:1].isupper() and not NOT_A_NAME.search(after) else ""
     return ""
 
 

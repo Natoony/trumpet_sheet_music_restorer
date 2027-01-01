@@ -489,7 +489,7 @@ def test_the_composer_is_the_name_at_the_top_right(texts, name):
 
 @pytest.mark.parametrize("texts,credit", [
     (["Clara Schumann", "arr. Ada Lovelace"], "arr. Ada Lovelace"),
-    (["CLARA SCHUMANN", "Transcribed for Band by", "ADA LOVELACE"], "Transcribed for Band by ADA LOVELACE"),
+    (["CLARA SCHUMANN", "Transcribed for Band by", "ADA LOVELACE"], "Transcribed for Band by\nADA LOVELACE"),
     (["Arr. by", "Solo Cornet"], ""),
     (["Clara Schumann"], ""),
 ])
