@@ -409,18 +409,18 @@ def drop_end_signs(reading) -> None:
 
 def mark_empty_bars(symbols: list, lost: list) -> tuple:
     """
-    copisteria drops a bar at either end of a line when it finds nothing in it, and the piece is then a bar
-    short. Puts a stand-in rest in each bar that the detector is sure of, and adds its box to lost.
+    copisteria drops a bar at either end of a line when it finds nothing within 4 spaces of the staff, and the
+    piece is then a bar short. Puts a stand-in rest in each bar that the detector is sure of, and adds its box to lost.
     """
     centre = lambda s: ((s["xyxy"][0] + s["xyxy"][2]) / 2, (s["xyxy"][1] + s["xyxy"][3]) / 2)
     added, sources = [], []
     for index, bar in enumerate(symbols):
         x1, y1, x2, y2 = bar["xyxy"]
         space = (y2 - y1) / 4
-        if bar["cls"] != "measure" or bar["conf"] < 0.9:
+        if bar["cls"] != "measure" or bar["conf"] < 0.5:
             continue
-        inside = [s for s in symbols if x1 <= centre(s)[0] <= x2 and y1 - 6 * space <= centre(s)[1] <= y2 + 6 * space]
-        if any(s["cls"].startswith(("note", "rest", "multiRest", "mR", "repeat")) and s["conf"] > 0.1 for s in inside):
+        inside = [s for s in symbols if x1 <= centre(s)[0] <= x2 and y1 - 4 * space <= centre(s)[1] <= y2 + 4 * space]
+        if any(s["cls"].startswith(("note", "rest", "multiRest", "mR", "repeat")) and s["conf"] >= 0.4 for s in inside):
             continue
         signs = [s["xyxy"][2] for s in inside if s["cls"].startswith(("clef", "keySig", "meterSig"))]
         left = max(signs, default=x1)
@@ -1027,13 +1027,24 @@ def write_marks(score: str, marks: list, layout, counts: list) -> str:
 
 def bar_middles(detector, page: np.ndarray, scale: float, symbols: list) -> tuple:
     """
-    The detector finds one symbol at each point, so the box around a whole bar hides a note, rest or
-    accidental right in the bar's middle. Looks again at those spots with the bar lines cut away.
+    The detector finds one symbol at each point, so the box around a whole bar or triplet hides a note, rest or
+    accidental right in its middle. Looks again at those spots with the bar lines or the other notes cut away.
     """
     page = cv2.resize(page, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     centre = lambda box: ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
     others = [centre(s["xyxy"]) for s in symbols if s["cls"].partition("_")[0] in ("note", "rest", "accid")]
     spots = []
+    heights = [s["xyxy"][3] - s["xyxy"][1] for s in symbols if s["cls"] == "measure" and s["conf"] >= 0.3]
+    for group in symbols:
+        if not heights or not group["cls"].startswith("tuplet_") or group["conf"] < 0.1:
+            continue
+        (x, y), space = centre(group["xyxy"]), np.median(heights) / 4
+        # The hidden note is as high or low as its neighbours, give or take, and the box is only roughly there.
+        near = [a - x for a, b in others if abs(b - y) < 6 * space]
+        before, after = max((d for d in near if d < 0), default=-3 * space), min((d for d in near if d >= 0), default=3 * space)
+        known = any(abs(x - a) < 0.6 * space and abs(y - b) < 0.6 * space for a, b, *_ in spots)
+        if min(-before, after) > 0.8 * space and not known:
+            spots.append((x, y, space, [x + before + 0.3 * space, y, x + after - 0.3 * space, y]))
     for bar in symbols:
         if bar["cls"] != "measure" or bar["conf"] < 0.3:
             continue

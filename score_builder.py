@@ -255,7 +255,9 @@ def single_line(measure: dict) -> List[dict]:
 
 
 def rests(length: Fraction, onset: Fraction) -> List[dict]:
-    """Splits a gap into ordinary rest values."""
+    """Splits a gap into ordinary rest values. A gap in a triplet stays whole, for complete_tuplets to write."""
+    if length.denominator & (length.denominator - 1):
+        return [make_rest(length, onset, None, 0)]
     out = []
     for value, kind, dots in REST_VALUES:
         while length >= value:

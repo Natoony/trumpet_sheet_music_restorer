@@ -324,9 +324,14 @@ def test_a_page_is_read_without_its_words_when_their_download_breaks_off(tmp_pat
     assert _copista_runner.text_reader(tmp_path) is None
 
 
-def test_a_note_in_the_middle_of_its_bar_is_looked_for_again():
+@pytest.mark.parametrize("hiding", [
+    [{"cls": "measure", "conf": 1.0, "xyxy": [100, 100, 500, 180]}],
+    [{"cls": "tuplet_3", "conf": 0.2, "xyxy": [270, 120, 330, 160]}, {"cls": "tuplet_3", "conf": 0.1, "xyxy": [280, 120, 320, 160]},
+     *({"cls": "note_eighth", "conf": 1.0, "xyxy": [x, 130, x + 20, 150]} for x in (240, 340))],
+])
+def test_a_note_in_the_middle_of_its_bar_or_triplet_is_looked_for_again(hiding):
     """Its place on the page is right, and a bar whose middle is already read is left alone."""
-    bars = [{"cls": "measure", "conf": 1.0, "xyxy": [x, 100, x + 400, 180]} for x in (100, 500)]
+    bars = [*hiding, {"cls": "measure", "conf": 1.0, "xyxy": [500, 100, 900, 180]}]
     read = {"cls": "note_quarter", "conf": 1.0, "xyxy": [690, 130, 710, 150]}
 
     class Detector:
@@ -774,3 +779,16 @@ def test_bars_are_measured_by_the_time_signature_over_them(tmp_path):
     short = a_note("D", 5, 4, "half")
     score = bar(tmp_path, short * 2 + change + short + "</measure><measure number='3'>" + short)
     assert [len(m.findall("note")) for m in score.iter("measure")] == [2, 1, 1]
+
+
+def test_a_note_missing_from_a_triplet_leaves_one_rest(tmp_path):
+    triplet = lambda step: (f"<note><pitch><step>{step}</step><octave>5</octave></pitch><duration>2</duration><type>eighth</type>"
+                            "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>")
+    (tmp_path / "page.musicxml").write_text(
+        "<score-partwise><part id='P1'><measure number='1'><attributes><divisions>6</divisions><time><beats>2</beats>"
+        "<beat-type>4</beat-type></time></attributes>" + triplet("C") + "<forward><duration>2</duration></forward>"
+        + triplet("E") + "<note><rest/><duration>6</duration><type>quarter</type></note></measure></part></score-partwise>")
+    score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune")).getroot()
+    assert [(n.findtext("pitch/step"), n.findtext("type")) for n in score.iter("note")] == [
+        ("C", "eighth"), (None, "eighth"), ("E", "eighth"), (None, "quarter")]
+    assert [1] in [n["bars"] for n in json.loads(score.findtext(".//miscellaneous-field")) if "could not be read" in n["text"]]

@@ -40,4 +40,6 @@ that package, or when its files cannot be downloaded, pages are read without the
 - Words are kept only when most of them are in the list `PLAYING_WORDS` in `_copista_runner.py`, so lyrics, handwriting and
   unusual instructions are left out.
 - A tempo needs a clear beat note before its number. The composer's name must be at the top right.
+- The arranger is read under the composer when the line says so ("arr.", "transcribed by"), and the subtitle when it is
+  centered under a larger title and isn't a playing word such as "March".
 - Slashes through a stem are read only when there are three.
