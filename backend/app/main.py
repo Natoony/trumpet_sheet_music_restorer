@@ -15,7 +15,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from app.api.v1 import auth, jobs, users
 from app.config import settings
-from app.workers.runner import fail_interrupted_jobs, remove_interrupted_work
+from app.workers.runner import claim_storage, fail_interrupted_jobs, remove_interrupted_work
 from app.database import close_db, init_db
 from app.limiter import limiter
 from app.middleware.security import (
@@ -44,7 +44,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await init_storage()
     logger.info("Storage initialized")
 
-    if settings.JOB_RUNNER == "inline":
+    claim = claim_storage() if settings.JOB_RUNNER == "inline" else None
+    if claim:
         await fail_interrupted_jobs()
         remove_interrupted_work()
 
@@ -65,8 +66,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     logger.info("Shutting down")
-    if settings.JOB_RUNNER == "inline":
+    if claim:
         await fail_interrupted_jobs()
+        claim.close()
     await close_storage()
     await close_db()
     logger.info("Shutdown complete")

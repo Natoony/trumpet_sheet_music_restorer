@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import os
 import shutil
 import time
 import xml.etree.ElementTree as ET
@@ -9,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Awaitable, Callable
+from typing import IO, Awaitable, Callable, Optional
 from uuid import UUID
 
 from sqlalchemy import update
@@ -23,6 +24,11 @@ from app.pipelines import CannotRead
 from app.utils.logging import get_logger
 from app.utils.storage import get_storage
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 logger = get_logger(__name__)
 
 TASK_NAMES = {
@@ -35,6 +41,7 @@ PIPELINES = {
 }
 
 _inline_work = settings.LOCAL_STORAGE_PATH.resolve() / "work"  # pages being read by in-process jobs
+WORK_PREFIX = "score_job_"
 
 # One at a time: note recognition already uses every CPU core.
 # shortcut: a restart fails unfinished jobs, use Celery when that matters.
@@ -70,6 +77,26 @@ def wait_until_idle() -> None:
     _inline.submit(lambda: None).result()
 
 
+def claim_storage() -> Optional[IO]:
+    """
+    An open file that marks the storage folder as used by this server, or None when another server has it.
+    A second server must not clean up, because the scans it finds are still running.
+    The system gives the folder free when the file closes, also when the server is killed.
+    """
+    _inline_work.mkdir(parents=True, exist_ok=True)
+    claim = open(_inline_work / "server.lock", "a")
+    try:
+        if os.name == "nt":
+            msvcrt.locking(claim.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        claim.close()
+        logger.warning("Another server uses this storage folder, so interrupted scans are not cleaned up")
+        return None
+    return claim
+
+
 async def fail_interrupted_jobs() -> None:
     """
     In-process jobs die with the server. Called on shutdown, so that a running job stops at its
@@ -85,8 +112,11 @@ async def fail_interrupted_jobs() -> None:
 
 
 def remove_interrupted_work() -> None:
-    """Deletes the pages of jobs that were being read when the server was killed."""
-    shutil.rmtree(_inline_work, ignore_errors=True)
+    """Deletes the pages of jobs that were being read when the server was killed, and nothing else."""
+    if _inline_work.resolve() != _inline_work:
+        return  # a link to some other folder
+    for folder in _inline_work.glob(WORK_PREFIX + "*"):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def load_pipeline(job_type: JobType) -> Callable[..., Awaitable[dict]]:
@@ -163,7 +193,7 @@ async def _run_job(job_id: str) -> dict:
             work = _inline_work if settings.JOB_RUNNER == "inline" else None
             if work:
                 work.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(prefix="score_job_", dir=work) as tmp:
+            with TemporaryDirectory(prefix=WORK_PREFIX, dir=work) as tmp:
                 source = Path(tmp) / f"input{name.suffix.lower()}"
                 source.write_bytes(data)
                 pipeline = load_pipeline(job.job_type)

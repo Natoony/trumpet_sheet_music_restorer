@@ -1,6 +1,8 @@
 """Misuse and bad timing: what must not leak, get stuck or be left behind."""
 
 import asyncio
+import io
+import os
 import threading
 import xml.etree.ElementTree as ET
 from uuid import UUID
@@ -298,7 +300,13 @@ def test_a_composer_typed_during_the_scan_is_kept(client, slow_scan, wait_for):
     assert wait_for(job_id, headers)["options"]["composer"] == "B. Typed"
 
 
-def test_closing_the_app_stops_its_scan(client, slow_scan):
+@pytest.fixture
+def killed(monkeypatch):
+    """Lets the app start again in this process as if the first server had been killed, which frees its storage."""
+    monkeypatch.setattr("app.main.claim_storage", io.StringIO)
+
+
+def test_closing_the_app_stops_its_scan(client, slow_scan, killed):
     start, release, ran_on = slow_scan
     _, job_id = start("closing@example.com")
     with TestClient(app):
@@ -337,13 +345,43 @@ def test_a_reader_that_exits_does_not_leave_the_scan_running(sign_in, upload, wa
     assert (job["status"], "install" in job["error_message"]) == ("failed", False)
 
 
-def test_pages_left_by_a_killed_server_are_removed(client, slow_scan):
+def test_pages_left_by_a_killed_server_are_removed(client, slow_scan, killed):
     start, release, _ = slow_scan
     work = settings.LOCAL_STORAGE_PATH / "work"
     start("killed@example.com")
     assert [f.name for f in work.glob("*/input.png")] == ["input.png"]
     with TestClient(app):
-        assert not work.exists()
+        assert [f.name for f in work.iterdir()] == ["server.lock"]
+
+
+def test_a_second_server_leaves_a_running_scan_alone(client, slow_scan, wait_for):
+    start, release, _ = slow_scan
+    headers, job_id = start("second-server@example.com")
+    with TestClient(app):
+        assert len(list((settings.LOCAL_STORAGE_PATH / "work").glob("*/input.png"))) == 1
+    release.set()
+    assert wait_for(job_id, headers)["status"] == "completed"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_only_the_folders_of_scans_are_removed(tmp_path, monkeypatch, linked):
+    own = tmp_path / "own"
+    for name in ("score_job_a", "songs"):
+        (own / name).mkdir(parents=True)
+        (own / name / "file").touch()
+    (own / "notes.txt").touch()
+    work = own
+    if linked:
+        work = tmp_path / "work"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(own), str(work))
+        else:
+            work.symlink_to(own)
+    monkeypatch.setattr(runner, "_inline_work", work)
+    runner.remove_interrupted_work()
+    left = {"notes.txt", "songs"} | ({"score_job_a"} if linked else set())
+    assert {f.name for f in own.iterdir()} == left
 
 
 def test_a_composer_cannot_break_the_score_file(client, sign_in, upload, wait_for, monkeypatch):
