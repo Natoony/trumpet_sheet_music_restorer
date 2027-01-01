@@ -448,7 +448,7 @@ def rest_counts(reading, image: np.ndarray) -> tuple:
 
 
 def find_boxes(image: np.ndarray, staff, top: float) -> list:
-    """The frames printed above a staff, as (middle, the inside with everything but its text made white)."""
+    """The frames printed above a staff, as (the frame, the inside with everything but its text made white)."""
     space = staff.sp
     left, top = max(0, int(staff.x0 - 3 * space)), max(0, int(top), int(staff.y0 - 9 * space))
     area = image[top:max(top, int(staff.y0)), left:int(staff.x1 + 2 * space)]
@@ -476,7 +476,7 @@ def find_boxes(image: np.ndarray, staff, top: float) -> list:
             continue
         rows, columns = np.nonzero(np.isin(labels, large))
         glyphs = (slice(y + rows.min(), y + rows.max() + 1), slice(x + columns.min(), x + columns.max() + 1))
-        boxes.append((left + x + wide / 2, np.where(inside[glyphs], area[glyphs], 255).astype(np.uint8)))
+        boxes.append(([left + x, top + y, left + x + wide, top + y + tall], np.where(inside[glyphs], area[glyphs], 255).astype(np.uint8)))
     return boxes
 
 
@@ -513,8 +513,8 @@ def rehearsal_marks(layout, image: np.ndarray) -> list:
     for index, staff in enumerate(layout.staves):
         above = max((other.y1 for other in layout.staves if other.y1 < staff.y0), default=0)
         starts = [layout.bar_box(index, bar)[0] for bar in range(len(staff.bars))]
-        for middle, text in find_boxes(image, staff, above) if starts else []:
-            bar = min(range(len(starts)), key=lambda i: abs(starts[i] - middle))
+        for box, text in find_boxes(image, staff, above) if starts else []:
+            bar = min(range(len(starts)), key=lambda i: abs(starts[i] - (box[0] + box[2]) / 2))
             found.append((index, bar, text))
     # A page marks its sections with numbers or with letters, and B looks much like 8.
     wide = [text.shape[1] > 1.3 * text.shape[0] for *_, text in found]
@@ -584,18 +584,39 @@ class TextReader:
 def read_lines(reader: TextReader, page: np.ndarray, reading) -> list:
     """Every line of text on the page that reads clearly, as (text, box)."""
     space = float(np.median([staff.sp for staff in reading.layout.staves]))
+    page = page.copy()
+    for staff in reading.layout.staves:
+        for (x1, y1, x2, y2), _ in find_boxes(page, staff, 0):
+            # A rehearsal mark and the word under it would be taken for one piece of text.
+            edge = round(0.35 * space)
+            page[max(0, y1 - edge):y2 + edge, max(0, x1 - edge):x2 + edge] = 255
+    real = [(reading.tok[s.i]["cls"]["v"], s) for s in reading.layout.syms if s.staff >= 0 and s.i in reading.tok]
+    dynamics = [s.box for name, s in real if name.startswith("dynam_")]
     # Each size misses a few words that the other one finds.
     boxes = [box for size in (10, 12) for box in reader.find(page, size / space)]
     # copisteria also sees words such as "cresc.", without reading them.
     edge = 0.25 * space
-    boxes += [[s.box[0] - edge, s.box[1] - edge, s.box[2] + edge, s.box[3] + edge] for s in reading.layout.syms
-              if s.staff >= 0 and s.i in reading.tok and reading.tok[s.i]["cls"]["v"] == "dynam"]
+    boxes += [[s.box[0] - edge, s.box[1] - edge, s.box[2] + edge, s.box[3] + edge] for name, s in real if name == "dynam"]
+    for box in list(boxes):
+        # The word in front of a dynamic, such as "più ff", reads better without it.
+        # Its letters are also less tall, so a closer box is tried as well.
+        boxes += [[box[0], box[1] + top * space, x1 - 0.1 * space, box[3] - low * space]
+                  for x1, y1, x2, y2 in dynamics for top, low in ((0, 0), (0.7, 1))
+                  if box[0] + 1.5 * space < x1 < box[2] and box[1] < (y1 + y2) / 2 < box[3]]
     lines = []
     for box in boxes:
         text, sure = reader.read(page, box) if box[2] - box[0] > 1.5 * space else ("", 0)
         # The reader doubts the note of a tempo, because that is not a letter.
         if sure > (0.75 if re.search(r"=\s*\d{2,3}\)?$", text) else 0.85):
             lines.append((text, box))
+        elif box[3] - box[1] > 3 * space:
+            # Two lines of text that were found as one.
+            tall = box[3] - box[1]
+            middle = page[int(box[1] + 0.3 * tall):int(box[1] + 0.7 * tall), int(box[0]):int(box[2])].mean(axis=1)
+            cut = box[1] + 0.3 * tall + int(middle.argmax())
+            halves = [reader.read(page, half) for half in ([*box[:3], cut], [box[0], cut, *box[2:]])]
+            if min(sure for _, sure in halves) > 0.85:
+                lines.append((" ".join(text for text, _ in halves), box))
     return lines
 
 
@@ -615,6 +636,10 @@ def playing_words(lines: list, taken: list) -> list:
     found = []
     for text, box in lines:
         text = re.sub(r"(^|\s)\d+$", "", text)  # a rehearsal mark next to the word
+        before = re.match(r"[^\w(]+\s", text)  # a piece of a hairpin in front of it
+        if before:
+            box = [box[0] + (box[2] - box[0]) * before.end() / len(text), *box[1:]]
+            text = text[before.end():]
         text = " ".join(word for word in text.split() if word not in DYNAMICS)
         words = words_in(text)
         known = [word for word in words if word in PLAYING_WORDS]
@@ -624,6 +649,40 @@ def playing_words(lines: list, taken: list) -> list:
         if not any(overlap(box, other) for other in taken + [item["xyxy"] for item in found]):
             found.append({"text": text, "role": "words", "xyxy": box})
     return found
+
+
+def place_words(words: list, reading) -> tuple:
+    """
+    Moves the left edge of each word to the note it belongs to, because copisteria looks there for the nearest
+    note and passes over rests. Words over a bar without notes, such as a long rest, come back as marks:
+    (staff, bar, MusicXML).
+    """
+    layout, tokens = reading.layout, reading.tok
+    placed, marks = [], []
+    for item in words:
+        x1, y1, x2, y2 = item["xyxy"]
+        index, staff = min(enumerate(layout.staves), key=lambda s: max(s[1].y0 - y2, y1 - s[1].y1))
+        slack = 1.5 * staff.sp
+        # copisteria leaves out what is over 6 spaces away, such as the upper of two lines.
+        far = staff.y0 - (y1 + y2) / 2 - 5.5 * staff.sp
+        if 0 < far < 2.5 * staff.sp:
+            y1, y2 = y1 + far, y2 + far
+        kind = lambda s: tokens[s.i]["cls"]["v"] if s.i in tokens and tokens[s.i]["real"]["p"] >= 0.5 else ""
+        notes, rests = (sorted((s for s in layout.syms if s.staff == index and kind(s).startswith(name)), key=lambda s: s.cx)
+                        for name in ("note_", "rest_"))
+        # A word stands over its note or just in front of it, which can be before the bar line.
+        note = next((s for s in notes if x1 - slack / 3 <= s.cx <= x2 + 2 * slack), None)
+        if note is None:
+            bar = max((b for b in range(len(staff.bars)) if layout.bar_box(index, b)[0] <= x1 + slack), default=0)
+            note = min((s for s in notes if s.bar == bar), key=lambda s: abs(s.cx - x1), default=None)
+            if note and any(s.bar == bar and s.cx >= x1 - slack for s in rests):
+                note = next((s for s in notes if s.cx > x1), note)  # over a rest: for what is played after it
+            if note is None and staff.bars:
+                marks.append((index, bar, f'<direction placement="{"above" if y2 < staff.y1 else "below"}"><direction-type>'
+                                          f'<words>{escape(item["text"])}</words></direction-type></direction>'))
+                continue
+        placed.append({**item, "xyxy": [note.cx if note else x1, y1, x2, y2]})
+    return placed, marks
 
 
 def composer_name(lines: list, staves: list) -> str:
@@ -968,8 +1027,9 @@ def read_page(image_path: Path) -> str:
         tempos = read_tempos(grey, lines, layout.staves)
         texts = playing_words(lines, [box for box, _ in tempos])
         check_dynamics(reader, reading, grey, lines, [item["xyxy"] for item in texts])
+        texts, over_rests = place_words(texts, reading)
         group_sextuplets(reader, reading, grey)
-        marks += place_tempos(tempos, layout)
+        marks += over_rests + place_tempos(tempos, layout)
         composer = composer_name(lines, layout.staves)
         if composer:
             texts.append({"text": composer, "role": "pgHead_composer", "xyxy": [0, 0, 0, 0]})

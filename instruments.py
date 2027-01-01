@@ -198,14 +198,14 @@ def name_part(score: ET.Element, instrument: dict) -> None:
     ET.SubElement(midi, "midi-program").text = str(instrument["program"])
 
 
-def out_of_range(score: ET.Element, instrument_id: str) -> List[dict]:
-    """The bar and name of every note the instrument does not normally reach."""
+def out_of_range(score: ET.Element, instrument_id: str, beyond: int = 0) -> List[dict]:
+    """The bar and name of every note the instrument does not normally reach, by more than some semitones."""
     low, high = INSTRUMENTS[instrument_id]["range"]
     found = []
     for measure in score.findall("part/measure"):
         for note in measure.findall("note"):
             pitch = read_pitch(note)
-            if pitch and not low <= midi_number(*pitch) <= high:
+            if pitch and not low - beyond <= midi_number(*pitch) <= high + beyond:
                 step, alter, octave = pitch
                 found.append({"bar": measure.get("number"), "note": f"{step}{SIGNS.get(alter, '')}{octave}"})
     return found
