@@ -744,13 +744,25 @@ def place_words(words: list, reading) -> tuple:
     return placed, marks
 
 
-def composer_name(lines: list, staves: list) -> str:
-    """The name at the top right, above the first staff."""
+NOT_A_NAME = re.compile(r"trumpet|cornet|horn\b|clarinet|sax|flute|oboe|bassoon|trombone|tuba|euphonium|violin|viola|cello|bass\b|"
+                        r"guitar|piano|score|part\b|grade|band\b|copyright|\u00a9|publish|www\.", re.I)
+
+
+def top_right(lines: list, staves: list) -> list:
+    """The lines of text at the top right, above the first staff, from the top down."""
     first = min(staves, key=lambda staff: staff.y0)
     wide = first.x1 - first.x0
+    found = []
     for text, box in sorted(lines, key=lambda line: line[1][1]):
-        if box[3] > first.y0 or box[0] < first.x0 + 0.45 * wide or box[2] < first.x1 - 0.2 * wide:
-            continue
+        if box[3] <= first.y0 and box[0] >= first.x0 + 0.45 * wide and box[2] >= first.x1 - 0.2 * wide \
+                and not any(overlap(box, other) for _, other in found):
+            found.append((text, box))
+    return found
+
+
+def composer_name(lines: list, staves: list) -> str:
+    """The name at the top right."""
+    for text, _ in top_right(lines, staves):
         if re.match(r"(arr|trans|words by|lyrics|text|edited|ed\b)", text, re.I):
             return ""  # the names from here on are not the composer's
         text = re.sub(r"^((words and )?music by|composed by|by)[\s:]+", "", text, flags=re.I)
@@ -760,10 +772,38 @@ def composer_name(lines: list, staves: list) -> str:
         names = text.split()
         if len(names) > 1 and len(words_in(text)) > 1 and not re.search(r"\d", text) and \
                 all(name[0].isupper() or name in ("and", "de", "der", "di", "da", "van", "von", "la", "le", "&") for name in names) \
-                and not re.search(r"trumpet|cornet|horn\b|clarinet|sax|flute|oboe|bassoon|trombone|tuba|euphonium|violin|"
-                                  r"viola|cello|bass\b|guitar|piano|score|part\b|grade|band\b", text, re.I) \
+                and not NOT_A_NAME.search(text) \
                 and not all(word in PLAYING_WORDS for word in words_in(text)):
             return text
+    return ""
+
+
+def arranger_credit(lines: list, staves: list) -> str:
+    """The arranger as printed at the top right, such as "arr. Ada Lovelace", or over two lines."""
+    texts = [text for text, _ in top_right(lines, staves)]
+    for text, after in zip(texts, texts[1:] + [""]):
+        if re.match(r"(arr|trans(cr|\.)|orch|adapt)", text, re.I):
+            if not re.search(r"(\bby|^\w+\.?)\s*:?$", text, re.I):
+                return text
+            return f"{text} {after}" if after[:1].isupper() and not NOT_A_NAME.search(after) else ""
+    return ""
+
+
+def subtitle(lines: list, staves: list) -> str:
+    """The smaller line in the middle, under the title."""
+    first = min(staves, key=lambda staff: staff.y0)
+    middle, near = (first.x0 + first.x1) / 2, 0.08 * (first.x1 - first.x0)
+    tall = lambda box: box[3] - box[1]
+    header = sorted(((text, box) for text, box in lines if box[3] < first.y0 and abs((box[0] + box[2]) / 2 - middle) < near),
+                    key=lambda line: line[1][1])
+    if not header:
+        return ""
+    _, title = max(header, key=lambda line: tall(line[1]))
+    for text, box in header:
+        if box[1] > (title[1] + title[3]) / 2 and tall(box) < 0.85 * tall(title):
+            words = words_in(text)
+            plain = len("".join(words)) > 3 and not NOT_A_NAME.search(text) and not re.match(r"(by|arr|trans|music|words)\b", text, re.I)
+            return text if plain and not all(word in PLAYING_WORDS for word in words) else ""
     return ""
 
 
@@ -1091,6 +1131,7 @@ def read_page(image_path: Path) -> str:
     drop_end_signs(reading)
     fix_accidentals(reading)
     settle_voices(reading)
+    header = ""
     texts, marks = [], [
         (staff, bar, f'<direction placement="above"><direction-type><rehearsal>{name}</rehearsal></direction-type></direction>')
         for staff, bar, name in rehearsal_marks(layout, grey)]
@@ -1106,12 +1147,16 @@ def read_page(image_path: Path) -> str:
         composer = composer_name(lines, layout.staves)
         if composer:
             texts.append({"text": composer, "role": "pgHead_composer", "xyxy": [0, 0, 0, 0]})
+        # score_builder picks these up.
+        header = "".join(f'<creator type="{kind}">{escape(text)}</creator>' for kind, text in (
+            ("arranger", arranger_credit(lines, layout.staves)), ("subtitle", subtitle(lines, layout.staves))) if text)
     settle_lengths(reading)
     add_slashes(reading, grey)
     counts, unclear = rest_counts(reading, grey)
     score = write.write(reading, texts=counts + texts, image=page)
     score = re.sub(r"<tremolo\s*/>", '<tremolo type="single">3</tremolo>', score)
     score = write_marks(score, marks, layout, counts)
+    score = score.replace("</identification>", header + "</identification>", 1)
     if unclear:
         # score_builder reports this to the player.
         field = f'<miscellaneous><miscellaneous-field name="uncounted-rests">{unclear}</miscellaneous-field></miscellaneous>'

@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -768,12 +769,27 @@ def find_musescore_executable(user_supplied: Optional[str]) -> str:
     )
 
 
+def with_arranger(xml: bytes) -> bytes:
+    """Puts the arranger on a line under the composer, because MuseScore leaves an arranger out."""
+    score = ET.fromstring(xml)
+    creators = {kind: score.find(f"identification/creator[@type='{kind}']") for kind in ("composer", "arranger")}
+    if creators["arranger"] is None:
+        return xml
+    if creators["composer"] is None:
+        creators["arranger"].set("type", "composer")
+    else:
+        creators["composer"].text += "\n" + creators["arranger"].text
+    return ET.tostring(score, encoding="UTF-8", xml_declaration=True)
+
+
 def engrave_pdf(xml_path: Path, pdf_output: Path, musescore_bin: str) -> Path:
     """Uses MuseScore CLI to engrave a publication-grade, printable PDF."""
     logger.info(f"Engraving final printable PDF with MuseScore ({musescore_bin})...")
     pdf_output.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [musescore_bin, str(xml_path), "-o", str(pdf_output)]
-    subprocess.run(cmd, check=True, timeout=120)
+    with tempfile.TemporaryDirectory(prefix="print_") as folder:
+        source = Path(folder) / xml_path.name
+        source.write_bytes(with_arranger(xml_path.read_bytes()))
+        subprocess.run([musescore_bin, str(source), "-o", str(pdf_output)], check=True, timeout=120)
     if not pdf_output.exists():
         raise RuntimeError("MuseScore finished without making a PDF.")
     return pdf_output

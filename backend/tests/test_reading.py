@@ -20,16 +20,16 @@ import soundfile
 import _copista_runner
 import restore_score
 from _copista_runner import (
-    DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, drop_end_signs, fix_accidentals,
-    group_sextuplets, mark_empty_bars, place_tempos, place_words, playing_words, read_lines, read_number, read_tempos, rehearsal_marks,
-    settle_lengths, settle_voices, slashed_notes, write_marks,
+    DIGITS, LETTERS, arranger_credit, bar_middles, check_dynamics, composer_name, drawn_slashes, drop_end_signs,
+    fix_accidentals, group_sextuplets, mark_empty_bars, place_tempos, place_words, playing_words, read_lines, read_number,
+    read_tempos, rehearsal_marks, settle_lengths, settle_voices, slashed_notes, subtitle, write_marks,
 )
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
 from oemer_patches import (
     classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, unread_staves, window_starts,
 )
-from restore_score import MAX_PAGES, flatten_staves, load_input_pages
+from restore_score import MAX_PAGES, flatten_staves, load_input_pages, with_arranger
 from score_builder import build_score, place_clef, read_page, settle_keys
 
 
@@ -482,6 +482,25 @@ def test_the_composer_is_the_name_at_the_top_right(texts, name):
     assert composer_name(lines, [STAFF]) == name
 
 
+@pytest.mark.parametrize("texts,credit", [
+    (["Clara Schumann", "arr. Ada Lovelace"], "arr. Ada Lovelace"),
+    (["CLARA SCHUMANN", "Transcribed for Band by", "ADA LOVELACE"], "Transcribed for Band by ADA LOVELACE"),
+    (["Arr. by", "Solo Cornet"], ""),
+    (["Clara Schumann"], ""),
+])
+def test_the_arranger_is_read_over_one_or_two_lines(texts, credit):
+    lines = [(text, [700, 40 * i, 940, 40 * i + 30]) for i, text in enumerate(texts)]
+    assert arranger_credit(lines, [STAFF]) == credit
+
+
+@pytest.mark.parametrize("text,tall,kept", [
+    ("from a Suite of Dances", 30, True), ("Solo Cornet", 30, False), ("dolce", 30, False), ("A SECOND TITLE", 58, False),
+])
+def test_the_subtitle_is_the_smaller_line_under_the_title(text, tall, kept):
+    lines = [("My Title", [400, 5, 600, 65]), (text, [420, 70, 580, 70 + tall]), ("Ada Lovelace", [800, 70, 940, 100])]
+    assert subtitle(lines, [STAFF]) == (text if kept else "")
+
+
 @pytest.mark.parametrize("kind,dotted,written,tempo", [
     ("quarter", False, "Fast (d=144)", "144"), ("half", False, "Fast ( =96", "192"), ("quarter", True, "Fast J.=72", "108"),
 ])
@@ -553,14 +572,24 @@ def test_three_slashes_through_a_stem_are_found():
     assert [s.cx for s in slashed_notes(page, canvas)] == [80]
 
 
+def test_the_arranger_is_printed_under_the_composer():
+    header = "<score-partwise><identification>{}<creator type='arranger'>arr. Ada</creator></identification></score-partwise>"
+    printed = lambda composer: ET.fromstring(with_arranger(header.format(composer).encode())).findtext(
+        "identification/creator[@type='composer']")
+    assert printed("<creator type='composer'>Clara</creator>") == "Clara\narr. Ada"
+    assert printed("") == "arr. Ada"
+
+
 @pytest.mark.parametrize("given,kept", [(None, "Ada Lovelace"), ("Me", "Me")])
-def test_the_printed_composer_is_used_when_none_was_given(tmp_path, given, kept):
+def test_the_printed_names_are_kept_with_the_score(tmp_path, given, kept):
     (tmp_path / "page.musicxml").write_text(
-        '<score-partwise><identification><creator type="composer">Ada Lovelace</creator></identification><part id="P1">'
+        '<score-partwise><identification><creator type="composer">Ada Lovelace</creator>'
+        '<creator type="arranger">arr. Clara</creator><creator type="subtitle">A Dance</creator></identification><part id="P1">'
         "<measure number='1'><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type>"
         "</note></measure></part></score-partwise>")
     score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune", given)).getroot()
-    assert [c.text for c in score.iter("creator")] == [kept]
+    assert [c.text for c in score.iter("creator")] == [kept, "arr. Clara"]
+    assert score.findtext("work/work-number") == "A Dance"
 
 
 def words_found(page, read, boxes, *symbols):
