@@ -99,18 +99,21 @@ async def run_image_pipeline(
 
             # OMR - now returns List[Path] (multiple readings per page)
             await log_step(f"omr_{idx+1}", page_progress + 5, f"Reading the notes on page {idx+1}. This is the longest step.")
-            readings = rts.read_page_with_omr(
-                raw_img_path=raw_page,
-                clean_page=clean_page,
-                work_dir=work_dir,
-                page_idx=idx,
-                do_deskew=do_deskew,
-                do_torn=do_torn,
-                do_blurry=do_blurry,
-                engine=omr_engine,
-                audiveris_bin=settings.AUDIVERIS_PATH,
-                thorough=thorough,
-            )
+            try:
+                readings = rts.read_page_with_omr(
+                    raw_img_path=raw_page,
+                    clean_page=clean_page,
+                    work_dir=work_dir,
+                    page_idx=idx,
+                    do_deskew=do_deskew,
+                    do_torn=do_torn,
+                    do_blurry=do_blurry,
+                    engine=omr_engine,
+                    audiveris_bin=settings.AUDIVERIS_PATH,
+                    thorough=thorough,
+                )
+            except rts.CannotRead:
+                readings = []  # build_score tells the player which page is missing
             xml_pages.append(readings)
 
         # Step 3: Reconstruct score using score_builder

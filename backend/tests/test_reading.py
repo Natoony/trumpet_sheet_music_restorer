@@ -2,7 +2,13 @@
 
 import asyncio
 import http.client
+import json
+import struct
+import subprocess
+import sys
+import zlib
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -633,3 +639,54 @@ def test_a_word_over_a_long_rest_goes_to_the_start_of_its_bar():
     page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
     placed, ((staff, bar, direction),) = place_words([{"text": "open", "xyxy": [140, 150, 190, 180]}], page)
     assert (placed, staff, bar) == ([], 0, 1) and "<words>open</words>" in direction
+
+
+@pytest.mark.parametrize("unread", [0, 1])
+def test_a_page_without_notes_is_left_out_and_named(tmp_path, monkeypatch, unread):
+    """The other page is kept, whether the page has no reading or a reading with nothing in it."""
+    from app.pipelines import image_pipeline
+
+    good, empty = tmp_path / "good.musicxml", tmp_path / "empty.musicxml"
+    creator = "<identification><creator type='composer'>C. Printed</creator></identification>"
+    good.write_text(f"<score-partwise>{creator}<part id='P1'><measure number='1'><attributes><divisions>1</divisions></attributes>"
+                    + a_note("C", 5, 4, "whole") + "</measure></part></score-partwise>")
+    empty.write_text("<score-partwise><part id='P1'><measure number='1'/></part></score-partwise>")
+    pdf = pymupdf.open()
+    for _ in range(3):
+        pdf.new_page(width=200, height=200)
+    pdf.save(tmp_path / "pages.pdf")
+
+    def read(page_idx, **options):
+        if page_idx == unread:
+            raise restore_score.CannotRead("no notes")
+        return [good if page_idx == 2 else empty]
+
+    monkeypatch.setattr(restore_score, "read_page_with_omr", read)
+    monkeypatch.setattr(restore_score, "preprocess_page", lambda raw_img_path, **options: raw_img_path)
+    monkeypatch.setattr(image_pipeline, "engrave", lambda xml: b"%PDF-")
+    result = asyncio.run(image_pipeline.run_image_pipeline(tmp_path / "pages.pdf", tmp_path / "work", {"engine_choice": "oemer"}))
+    score = ET.fromstring(result["xml_bytes"])
+    assert len(score.findall("part/measure/note/pitch")) == 1
+    assert score.findtext("identification/creator") == "C. Printed"
+    told = [item["text"] for item in json.loads(score.findtext(".//miscellaneous-field")) if "left out" in item["text"]]
+    assert [text.split(" was")[0] for text in told] == ["Page 1", "Page 2"]
+
+
+def test_a_huge_image_is_refused_before_it_is_unpacked(tmp_path, monkeypatch):
+    chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    monkeypatch.setattr(cv2, "imread", lambda *args: pytest.fail("the image was unpacked"))
+    for side in (11_000, 30_000):
+        header = struct.pack(">IIBBBBB", side, side, 1, 0, 0, 0, 0)
+        (tmp_path / "huge.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", b"") + chunk(b"IEND", b""))
+        with pytest.raises(restore_score.CannotRead, match="too large"):
+            load_input_pages(tmp_path / "huge.png", tmp_path)
+
+
+def test_a_page_reader_ends_when_the_app_is_killed():
+    root = str(Path(restore_score.__file__).parent)
+    reader = "import stop_with_parent, time; stop_with_parent.watch(); print('reading', flush=True); time.sleep(60)"
+    start = f"import sys; sys.path.insert(0, {root!r}); import restore_score; restore_score.run_reader([sys.executable, '-c', {reader!r}])"
+    app = subprocess.Popen([sys.executable, "-c", start], cwd=root, stdout=subprocess.PIPE)
+    assert app.stdout.readline().strip() == b"reading"
+    app.kill()
+    app.communicate(timeout=20)  # the reader holds the same pipe open for as long as it runs

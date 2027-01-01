@@ -592,18 +592,21 @@ def run_restoration_pipeline(
                 status_container.write(
                     f"Running OMR ({omr_engine}) on page {idx + 1} of {len(raw_pages)}..."
                 )
-                readings = rts.read_page_with_omr(
-                    raw_img_path=raw_page,
-                    clean_page=clean_page,
-                    work_dir=work_dir,
-                    page_idx=idx,
-                    do_deskew=do_deskew,
-                    do_torn=do_torn,
-                    do_blurry=do_blurry,
-                    engine=omr_engine,
-                    audiveris_bin=audiveris_bin.strip() or "audiveris",
-                    thorough=thorough,
-                )
+                try:
+                    readings = rts.read_page_with_omr(
+                        raw_img_path=raw_page,
+                        clean_page=clean_page,
+                        work_dir=work_dir,
+                        page_idx=idx,
+                        do_deskew=do_deskew,
+                        do_torn=do_torn,
+                        do_blurry=do_blurry,
+                        engine=omr_engine,
+                        audiveris_bin=audiveris_bin.strip() or "audiveris",
+                        thorough=thorough,
+                    )
+                except rts.CannotRead:
+                    readings = []  # build_score tells the player which page is missing
                 xml_pages.append(readings)
 
             status_container.write("Putting the score together...")
