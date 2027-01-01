@@ -356,3 +356,12 @@ def test_email_features_say_they_are_unavailable(client):
 def test_large_uploads_are_refused_cleanly(client):
     response = client.post("/api/v1/auth/login", headers={"Content-Length": str(10**10)}, content=b"{}")
     assert response.status_code == 413
+
+
+def test_only_the_owner_can_change_the_composer(client, sign_in, upload, wait_for, fake_pipeline):
+    headers = sign_in("composer@example.com")
+    job = f"/api/v1/jobs/{upload(headers).json()['id']}"
+    wait_for(job.rsplit("/", 1)[1], headers)
+    assert client.patch(job, headers=sign_in("other@example.com"), json={"composer": "X"}).status_code == 404
+    assert client.patch(job, headers=headers, json={"composer": " B. Writer "}).json()["options"]["composer"] == "B. Writer"
+    assert b"B. Writer" in client.get(f"{job}/parts/concert/xml", headers=headers).content

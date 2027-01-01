@@ -203,3 +203,35 @@ def test_choose_clef():
     assert choose_clef(["treble", "bass"], [middle_c]) == "treble"
     assert choose_clef(["treble", "bass"], [middle_c - 7]) == "bass"
     assert choose_clef(["bass", "tenor", "treble"], [middle_c + 2]) == "tenor"
+
+
+def test_empty_bars_become_one_long_rest_that_breaks_at_marks(scan):
+    mark = "<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>"
+    empty = "<measure>{}<note><rest/><duration>4</duration></note></measure>"
+    counted = "<measure>" + "<note><rest/><duration>2</duration><type>half</type></note>" * 2 + "</measure>"
+    after = empty.format("") * 2 + counted + empty.format(mark) + empty.format("")
+    saved = scan(page("C5 D5 E5 F5", 0, extra=after + page("G4 G4 G4 G4", 0).split('<part id="P1">')[1].split("</part>")[0]))
+
+    bars = ET.fromstring(saved).findall("part/measure")
+    assert len(bars) == 7
+    assert [bar.findtext("attributes/measure-style/multiple-rest") for bar in bars] == [None, "3", None, None, "2", None, None]
+    assert [len(bar.findall("note")) for bar in bars] == [4, 1, 1, 1, 1, 1, 4]
+    assert Part(saved, "concert").is_saved_as_is
+
+    score = ET.fromstring(saved)  # as an earlier version saved it
+    for bar in score.iter("measure"):
+        for attributes in bar.findall("attributes"):
+            if attributes.find("measure-style") is not None:
+                bar.remove(attributes)
+    older = Part(ET.tostring(score), "concert")
+    assert not older.is_saved_as_is
+    assert older.xml().count(b"<multiple-rest>") == 2
+
+
+def test_the_composer_can_be_added_changed_and_removed(scan):
+    saved = scan(page("C5 D5 E5 F5", 0), composer="A. Player")
+    assert Part(saved, "concert", "A. Player").is_saved_as_is
+    for name in ("B. Writer", None):
+        part = Part(saved, "concert", name)
+        assert not part.is_saved_as_is
+        assert ET.fromstring(part.xml()).findtext("identification/creator") == name

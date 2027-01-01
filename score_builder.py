@@ -541,6 +541,47 @@ def complete_tuplets(line: List[dict]) -> bool:
     return padded
 
 
+def join_rests(score: ET.Element) -> bool:
+    """
+    Marks runs of empty bars as one long rest, in place, and tells whether it changed anything.
+
+    The bars stay in the file, so numbering and playback do not change. A rehearsal mark,
+    a new key or time, a repeat or a double bar starts a new rest, as in print.
+    """
+    if score.find(".//multiple-rest") is not None:
+        return False
+    runs, running = [], False
+    for measure in score.iterfind("part/measure"):
+        notes = measure.findall("note")
+        if measure.get("number") == "0" or not notes or any(
+            note.find("rest") is None or note.find("notations") is not None for note in notes
+        ):
+            running = False
+            continue
+        others = [e for e in measure if e.tag != "note"]
+        closing = [e for e in others if e.tag == "barline" and e.get("location") != "left"]
+        if running and len(others) == len(closing):
+            runs[-1].append(measure)
+        else:
+            runs.append([measure])
+        running = not closing
+
+    runs = [run for run in runs if len(run) > 1]
+    for run in runs:
+        for measure in run:
+            first, *rest = measure.findall("note")
+            total = sum(int(note.findtext("duration")) for note in (first, *rest))
+            for note in rest:
+                measure.remove(note)
+            remove_children(first, "type", "dot", "time-modification")
+            first.find("rest").set("measure", "yes")
+            set_child(first, "duration", str(total))
+        attributes = ET.Element("attributes")
+        ET.SubElement(ET.SubElement(attributes, "measure-style"), "multiple-rest").text = str(len(run))
+        run[0].insert(list(run[0]).index(run[0].find("note")), attributes)
+    return bool(runs)
+
+
 def build_score(
     xml_paths: List,
     output_xml_path: Path,
@@ -753,6 +794,7 @@ def build_score(
     for found in out_of_range(score, written_for):
         notice(f"A note is outside the range of {instrument['name']}, so it may be a smudge.", found["bar"])
     arrange(score, "concert")
+    join_rests(score)
     if notices:
         field = ET.SubElement(ET.SubElement(identification, "miscellaneous"), "miscellaneous-field", name=NOTICES)
         field.text = json.dumps([{"text": text, "bars": bars} for text, bars in notices.items()], ensure_ascii=False)

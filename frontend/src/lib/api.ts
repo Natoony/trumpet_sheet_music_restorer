@@ -32,6 +32,7 @@ export interface Job {
 
 export interface JobDetail extends Job {
   started_at: string | null
+  options: { composer?: string | null }
   logs: string[]
 }
 

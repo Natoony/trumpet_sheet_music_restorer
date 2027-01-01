@@ -161,6 +161,12 @@ class PartDetail(BaseModel):
     to_check: List[BarsToCheck]
 
 
+class JobChange(BaseModel):
+    """What a player can change on a saved score."""
+
+    composer: Optional[Text]
+
+
 class JobProgressUpdate(BaseModel):
     """WebSocket progress update."""
 

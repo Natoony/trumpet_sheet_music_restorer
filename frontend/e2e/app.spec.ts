@@ -98,6 +98,12 @@ test('sign up, scan, watch it work, save, find it again and delete it', async ({
   expect((await readFile(await xml.path())).toString()).toContain('<chromatic>-9</chromatic>')
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Show for' })).toHaveValue('Alto saxophone')
+  const saved = page.waitForResponse((response) => response.request().method() === 'PATCH')
+  await page.getByLabel('Composer').fill('B. Writer')
+  await page.getByLabel('Composer').press('Enter')
+  await saved
+  await page.reload()
+  await expect(page.getByLabel('Composer')).toHaveValue('B. Writer')
   await chooseInstrument(page, 'Show for', 'tuba', 'Tuba')
   await chooseInstrument(page, 'Show for', 'bass flute', 'Bass flute')
   await expect(page.getByText(/outside the usual written range/)).toHaveCount(0)

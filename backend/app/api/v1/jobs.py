@@ -39,6 +39,7 @@ from app.pipelines.score_rebuilder import INSTRUMENTS, Part, engrave
 from app.schemas.job import (
     AudioProcessingOptions,
     ImageProcessingOptions,
+    JobChange,
     JobResponse,
     JobDetail,
     JobProgressUpdate,
@@ -343,6 +344,21 @@ async def get_part_pdf(
     return Response(pdf, media_type="application/pdf")
 
 
+@router.patch("/{job_id}", response_model=JobDetail)
+async def change_job(
+    job_id: uuid.UUID,
+    change: JobChange,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobDetail:
+    job = await db.get(Job, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
+    job.options = {**job.options, "composer": (change.composer or "").strip() or None}
+    await db.commit()
+    return _job_to_detail(job)
+
+
 @router.delete("/{job_id}")
 async def delete_job(
     job_id: uuid.UUID,
@@ -394,7 +410,7 @@ async def _load_part(job_id: uuid.UUID, instrument: str, user: User, db: AsyncSe
     saved = await get_storage().get(job.output_xml_storage_key)
     if saved is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The files of this score are gone")
-    return job, Part(saved, instrument)
+    return job, Part(saved, instrument, job.options.get("composer"))
 
 
 def _title(job: Job) -> str:

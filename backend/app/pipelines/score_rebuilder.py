@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from instruments import INSTRUMENTS, arrange, out_of_range
-from score_builder import NOTICES, build_score
+from score_builder import NOTICES, build_score, join_rests
 
 from app.config import settings
 
@@ -30,14 +30,33 @@ def rebuild_score(work_dir: Path, **options) -> bytes:
 class Part:
     """A saved score, written out for one instrument."""
 
-    def __init__(self, saved: bytes, instrument_id: str):
+    def __init__(self, saved: bytes, instrument_id: str, composer: str | None = None):
         self.score = ET.fromstring(saved)
         self.instrument_id = instrument_id
         # Scores saved by earlier versions are B-flat trumpet parts, and so are their PDFs.
-        self.is_saved_as_is = (
-            instrument_id == "concert" and self.score.find("part/measure/attributes/transpose") is None
-        )
+        is_same_part = instrument_id == "concert" and self.score.find("part/measure/attributes/transpose") is None
         arrange(self.score, instrument_id)
+        changes = [join_rests(self.score), self._set_composer(composer)]
+        self.is_saved_as_is = is_same_part and not any(changes)
+
+    def _set_composer(self, name: str | None) -> bool:
+        """Puts the name as it is now in the score, and tells whether it was different."""
+        name = (name or "").strip()
+        identification = self.score.find("identification")
+        if identification is None:
+            identification = ET.Element("identification")
+            before = [e for e in self.score if e.tag in ("work", "movement-number", "movement-title")]
+            self.score.insert(len(before), identification)
+        old = identification.find("creator[@type='composer']")
+        if name == ((old.text or "") if old is not None else ""):
+            return False
+        if old is not None:
+            identification.remove(old)
+        if name:
+            creator = ET.Element("creator", type="composer")
+            creator.text = name
+            identification.insert(0, creator)
+        return True
 
     def xml(self) -> bytes:
         return ET.tostring(self.score, encoding="UTF-8", xml_declaration=True)

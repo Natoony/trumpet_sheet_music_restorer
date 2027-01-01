@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Play, Square } from 'lucide-react'
-import { Tempo } from '../components/Fields'
+import { Field, Tempo } from '../components/Fields'
 import { InstrumentPicker } from '../components/InstrumentPicker'
 import { messageOf, Notice } from '../components/Notice'
 import { PdfPages } from '../components/PdfPages'
@@ -148,7 +148,7 @@ function Finished({ job }: { job: JobDetail }) {
   const [bpm, setBpm] = useState<number>()
   const path = `/jobs/${job.id}/parts/${instrument.id}`
   const kept = { staleTime: Infinity, placeholderData: keepPreviousData }
-  const pdf = useQuery({ queryKey: ['pdf', path], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
+  const pdf = useQuery({ queryKey: ['pdf', path, job.options.composer], queryFn: () => fetchFile(`${path}/pdf`), ...kept })
   const part = useQuery({ queryKey: ['part', path], queryFn: () => api<PartDetail>(path), ...kept })
   const writing = pdf.isPlaceholderData // the last instrument stays on screen until the new one is ready
 
@@ -167,13 +167,14 @@ function Finished({ job }: { job: JobDetail }) {
   return (
     <>
       <h1 className="break-words">{job.title}</h1>
-      <div className="mt-6 max-w-sm">
+      <div className="mt-6 grid max-w-[720px] gap-5 sm:grid-cols-2">
         <InstrumentPicker
           label="Show for"
           value={instrument.id}
           onChange={(id) => setParams(id === CONCERT.id ? {} : { for: id }, { replace: true })}
           hint={instrument === CONCERT ? 'Concert pitch is the notes as they sound. Choose an instrument to transpose them.' : undefined}
         />
+        <Composer key={job.options.composer} job={job} />
       </div>
       <div className="mt-6 flex flex-wrap gap-3">
         <button className="btn btn-primary" onClick={() => save('pdf')} disabled={!!saving || writing || !pdf.data}>
@@ -201,6 +202,35 @@ function Finished({ job }: { job: JobDetail }) {
         {pdf.data && !pdf.error && <PdfPages file={pdf.data} title={job.title} />}
       </div>
     </>
+  )
+}
+
+/** Saved when you leave the field, and printed on the next copy of the score. */
+function Composer({ job }: { job: JobDetail }) {
+  const client = useQueryClient()
+  const [error, setError] = useState('')
+  const saved = job.options.composer ?? ''
+  const save = async (name: string) => {
+    if (name.trim() === saved) return
+    setError('')
+    try {
+      client.setQueryData(['job', job.id], await api<JobDetail>(`/jobs/${job.id}`, { method: 'PATCH', json: { composer: name } }))
+    } catch (problem) {
+      setError(messageOf(problem))
+    }
+  }
+  return (
+    <div>
+      <Field
+        label="Composer"
+        hint="Printed at the top right."
+        maxLength={200}
+        defaultValue={saved}
+        onBlur={(event) => save(event.target.value)}
+        onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
+      />
+      {error && <div className="mt-3"><Notice>{error}</Notice></div>}
+    </div>
   )
 }
 

@@ -154,7 +154,7 @@ export function Scan() {
           <form onSubmit={submit} className="space-y-6">
             <div className="grid gap-5 sm:grid-cols-2">
               <Field label="Title (optional)" name="title" maxLength={200} hint="Printed at the top. The file name is used if you leave it empty." />
-              <Field label="Composer (optional)" name="composer" maxLength={200} />
+              <Field label="Composer (optional)" name="composer" maxLength={200} hint="Printed at the top right." />
             </div>
             {upload.kind === 'image' ? (
               <>
