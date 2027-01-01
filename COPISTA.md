@@ -28,3 +28,6 @@ environment somewhere else, set `COPISTA_VENV` to its folder.
 
 - When two notes sound together, only the top one is kept.
 - When the number over a long rest is not clear, the rest is written as one bar and reported.
+- Rehearsal marks are read when they are a number or a single letter in a box. Circled marks, and ones such as AA or A1,
+  are left out.
+- The tempo, the composer's name and other words on the page are not read.
