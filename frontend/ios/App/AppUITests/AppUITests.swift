@@ -52,14 +52,19 @@ final class AppUITests: XCTestCase {
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         find(photo, "the photo library is empty")
         sleep(3) // it cannot be tapped while the library slides in
-        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let restore = page.buttons["Restore this page"]
         // Some versions of iOS show the photo first and ask to confirm it.
         let confirm = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done', 'Choose', 'Select', 'Use Photo'}")).firstMatch
-        if !page.buttons["Restore this page"].waitForExistence(timeout: 10), confirm.exists {
-            photograph("confirming the photo")
-            confirm.tap()
+        // The pictures can still move when they load, and then the first tap misses.
+        for _ in 1...3 where !restore.exists && photo.exists {
+            photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if !restore.waitForExistence(timeout: 10), confirm.exists {
+                photograph("confirming the photo")
+                confirm.tap()
+                _ = restore.waitForExistence(timeout: 10)
+            }
         }
-        find(page.buttons["Restore this page"], "the photo was not taken over")
+        find(restore, "the photo was not taken over")
         tap(page.staticTexts["Written for"]) // its label, which opens the list
         let keyboard = app.keyboards.firstMatch
         let flute = page.descendants(matching: .any)["Flute"].firstMatch
