@@ -91,10 +91,14 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
     left_out = {f.get("name"): f.text for f in root.iter("miscellaneous-field")}
     skipped_staff = "joined-staves" in left_out
     if "lost-staves" in left_out:
-        notice(f"Page {page_number}: {left_out['lost-staves']} line(s) of music could not be read and are missing.")
+        count = int(left_out["lost-staves"])
+        notice(f"Page {page_number}: " + ("1 line of music could not be read and is missing." if count == 1
+                                          else f"{count} lines of music could not be read and are missing."))
     if "uncounted-rests" in left_out:
-        notice(f"Page {page_number}: the number over {left_out['uncounted-rests']} long rest(s) could not be read. "
-               "Each was written as one bar.")
+        count = int(left_out["uncounted-rests"])
+        notice(f"Page {page_number}: " + (
+            "the number over a long rest could not be read. The rest was written as one bar." if count == 1
+            else f"the numbers over {count} long rests could not be read. Each rest was written as one bar."))
     pending_system = False
     tied = None
 
@@ -161,12 +165,16 @@ def read_page(path: Path, page_number: int, instrument: dict, notice: Callable) 
                     "element": child, "onset": onset, "duration": duration,
                     "pitch": pitch, "original_step": original_step, "voice": child.findtext("voice", "1"),
                     "grace": child.find("grace") is not None,
+                    # copisteria fills up a bar with a rest that it hides, because the page does not show it.
+                    "gap": child.get("print-object") == "no" and child.find("rest") is not None,
                 })
             elif child.tag == "direction":
                 measure["directions"].append((cursor, child))
             elif child.tag == "barline":
                 measure["barlines"].append(child)
 
+        if not measure["notes"] and length and not from_oemer:
+            measure["notes"].append(dict(make_rest(length, Fraction(0), None, 0), gap=True))
         # oemer writes bars with nothing in them; they would shift the whole piece.
         if not measure["notes"]:
             pending_system = pending_system or new_system
@@ -238,7 +246,10 @@ def single_line(measure: dict) -> List[dict]:
             result.extend(dict(r, gap=True) for r in rests(item["onset"] - end, end))
         result.extend(g for g in graces if g["onset"] == item["onset"])
         graces = [g for g in graces if g["onset"] != item["onset"]]
-        result.append(item)
+        if item.get("gap"):
+            result.extend(dict(r, gap=True) for r in rests(item["duration"], item["onset"]))
+        else:
+            result.append(item)
         end = item["onset"] + item["duration"]
     return result
 
@@ -388,13 +399,16 @@ def combine_readings(readings: List[List[dict]], bar: Optional[Fraction] = None)
     return merged, disputed
 
 
-def repair_barlines(measures: List[dict], bar: Fraction) -> List[dict]:
+def repair_barlines(measures: List[dict], time: tuple, fixed: bool) -> List[dict]:
     """
     Fixes bars the engine cut wrongly: a missed barline leaves one double-length
     bar, and a stem read as a barline leaves two short halves.
     """
     result: List[dict] = []
-    for measure in measures:
+    for index, measure in enumerate(measures):
+        if not fixed and index and measure["time"] and measure["time"] != measures[index - 1]["time"]:
+            time = measure["time"]
+        bar = bar_length(time)
         line, length = measure["line"], measure["length"]
         count = length / bar
         if count.denominator == 1 and 2 <= count <= 3:
@@ -676,7 +690,7 @@ def build_score(
         )
 
     active_time = choose_time(measures, override_time, notice)
-    measures = repair_barlines(measures, bar_length(active_time))
+    measures = repair_barlines(measures, active_time, fixed=bool(override_time))
     written_fifths = written_time = previous_read = None
     number = 0
     out_measures = []
@@ -734,6 +748,7 @@ def build_score(
         if measure.get("joined"):
             notice("Two half bars were joined into one.", label)
 
+        missing = any(n.get("gap") for n in line)
         # A lone rest means "rest the whole bar", whatever length OMR gave it.
         if not any(n["pitch"] for n in line) and (len(line) <= 1 or measure["length"] < bar):
             line = [make_rest(bar, Fraction(0), None, 0, full_measure=True)]
@@ -746,7 +761,7 @@ def build_score(
             # A note that shows slashes was short because of them, so there is nothing to check.
             if longer["element"].find("notations/ornaments/tremolo") is None:
                 notice("A note was too short for its bar, so it was made longer.", label)
-        elif any(n.get("gap") for n in line):
+        elif missing:
             notice("Part of the bar could not be read, so a rest was put there.", label)
         if complete_tuplets(line):
             notice("A triplet or similar group was missing a note, so a rest was added.", label)

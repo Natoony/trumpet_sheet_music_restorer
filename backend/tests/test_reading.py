@@ -1,6 +1,7 @@
 """Clefs, joined staves and pitches that only matter for instruments other than the trumpet."""
 
 import asyncio
+import json
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
@@ -12,9 +13,9 @@ import soundfile
 
 import restore_score
 from _copista_runner import (
-    DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, fix_accidentals, group_sextuplets,
-    place_tempos, place_words, playing_words, read_lines, read_number, read_tempos, rehearsal_marks, settle_lengths, settle_voices,
-    slashed_notes, write_marks,
+    DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, drop_end_signs, fix_accidentals,
+    group_sextuplets, mark_empty_bars, place_tempos, place_words, playing_words, read_lines, read_number, read_tempos, rehearsal_marks,
+    settle_lengths, settle_voices, slashed_notes, write_marks,
 )
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
@@ -177,7 +178,7 @@ def test_staves_that_were_left_out_are_reported(tmp_path):
     notices = []
     read_page(source, 1, INSTRUMENTS["concert"], lambda text, bar=None: notices.append(text))
     assert any("Only the top staff was kept" in text for text in notices)
-    assert any("1 line(s) of music could not be read" in text for text in notices)
+    assert any("1 line of music could not be read and is missing" in text for text in notices)
 
 
 def test_a_slurred_change_of_pitch_is_found_and_a_wobble_is_not():
@@ -271,7 +272,7 @@ def test_a_tied_note_keeps_its_flat_and_unread_rests_are_reported(tmp_path):
     notices = []
     first, second = read_page(path, 1, INSTRUMENTS["trumpet"], notices.append)
     assert first["notes"][0]["pitch"] == second["notes"][0]["pitch"] == ["G", -1, 5]
-    assert "2 long rest(s)" in notices[0]
+    assert "2 long rests" in notices[0]
 
 
 def test_oemer_reads_the_page_when_copista_cannot(tmp_path, monkeypatch):
@@ -603,3 +604,58 @@ def test_a_word_over_a_long_rest_goes_to_the_start_of_its_bar():
     page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
     placed, ((staff, bar, direction),) = place_words([{"text": "open", "xyxy": [140, 150, 190, 180]}], page)
     assert (placed, staff, bar) == ([], 0, 1) and "<words>open</words>" in direction
+
+
+def test_a_jump_goes_to_the_end_of_the_bar_it_is_printed_at():
+    boxes = [("D.C.", [245, 150, 280, 180]), ("Fine", [100, 150, 145, 180]), ("D.S", [60, 150, 90, 180]), ("DC", [5, 5, 9, 9])]
+    words = playing_words(boxes, [])
+    assert [item["text"] for item in words] == ["D.C.", "Fine", "D.S"]
+    page = reading(("note_quarter", 60, 1, {}))
+    page.layout.staves = [STAFF]
+    page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
+    placed, marks = place_words(words, page)
+    assert not placed and [(bar, at_end) for _, bar, _, at_end in marks] == [(1, True), (0, True), (0, True)]
+
+    layout = SimpleNamespace(systems=[SimpleNamespace(staves=[0], columns=[[0]])])
+    for end in ("", '<barline location="right"/>'):
+        score = f'<score-part id="P1"/><measure number="1"><note/>{end}</measure>'
+        assert write_marks(score, [(0, 0, "<words/>", True)], layout, []) == score.replace("<note/>", "<note/><words/>")
+
+
+@pytest.mark.parametrize("width,left", [(52, 1), (120, 2)])
+def test_a_time_signature_after_the_last_bar_line_is_no_bar(width, left):
+    page = reading(("note_quarter", 60, 1, {}), ("note_whole", 120, 1, {}))
+    page.layout.sp, page.layout.systems[0].columns = 16, [[0, 1]]
+    page.layout.staves[0].bars, page.layout.syms[1].bar = [0, 1], 1
+    page.layout.bar_box = lambda staff, bar: [(0, 0, 100, 64), (100, 0, 100 + width, 64)][bar]
+    drop_end_signs(page)
+    assert len(page.layout.staves[0].bars) == len(page.layout.systems[0].columns[0]) == left
+    assert page.tok[1]["real"]["p"] == 1 and page.tok[2]["real"]["p"] == left - 1
+
+
+def test_a_bar_without_any_notes_found_is_not_lost():
+    box = lambda kind, x1, x2: {"cls": kind, "conf": 0.99, "xyxy": [x1, 200, x2, 264]}
+    symbols = [box("measure", 0, 400), box("clef_G2", 10, 50), box("measure", 400, 700), box("note_half", 500, 520),
+               box("measure", 700, 800), box("meterSig_3_4", 750, 790)]
+    lost = []
+    added, sources = mark_empty_bars(symbols, lost)
+    assert sources == [0] and [s["xyxy"] for s in added] == lost and 50 < lost[0][0] < 400
+
+
+@pytest.mark.parametrize("gap", ["<forward><duration>8</duration></forward>",
+                                 "<note print-object='no'><rest/><duration>8</duration></note>"])
+def test_a_bar_or_rest_that_was_not_seen_is_listed(tmp_path, gap):
+    asked = lambda score: [n["bars"] for n in json.loads(score.findtext(".//miscellaneous-field") or "[]")
+                           if "could not be read" in n["text"]]
+    half = a_note("C", 5, 4, "half")
+    bars = half * 2 + f"</measure><measure number='2'>{gap}</measure><measure number='3'>{half * 2}"
+    score = bar(tmp_path, bars)
+    assert len(score.findall("part/measure")) == 3 and asked(score) == [[2]]
+    assert asked(bar(tmp_path, bars.replace(gap, "<note><rest measure='yes'/><duration>8</duration></note>"))) == []
+
+
+def test_bars_are_measured_by_the_time_signature_over_them(tmp_path):
+    change = "</measure><measure number='2'><attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes>"
+    short = a_note("D", 5, 4, "half")
+    score = bar(tmp_path, short * 2 + change + short + "</measure><measure number='3'>" + short)
+    assert [len(m.findall("note")) for m in score.iter("measure")] == [2, 1, 1]
