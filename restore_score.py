@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -672,15 +673,17 @@ def read_page_with_omr(
         # It was trained on real scans, so it gets a level page without the sharpening.
         level_dir = work_dir / "level"
         level_dir.mkdir(exist_ok=True)
-        level = preprocess_page(raw_img_path, level_dir, page_idx, do_deskew, do_torn, False)
-        cv2.imwrite(str(level), flatten_staves(cv2.imread(str(level), cv2.IMREAD_GRAYSCALE)))
         try:
+            level = preprocess_page(raw_img_path, level_dir, page_idx, do_deskew, do_torn, False)
+            cv2.imwrite(str(level), flatten_staves(cv2.imread(str(level), cv2.IMREAD_GRAYSCALE)))
             readings = run_omr_on_page(level, omr_dir, "copista", audiveris_bin)
             if any(note.find("pitch") is not None for note in load_musicxml(readings[0]).iter("note")):
                 return readings
             logger.warning("  copista found no notes on this page; trying oemer.")
-        except RuntimeError as exc:
+        except (RuntimeError, OSError, ValueError, MemoryError, ET.ParseError, cv2.error) as exc:
             logger.warning(f"  {exc} Trying oemer.")
+        if not oemer_installed():  # do not install it in the middle of a scan
+            raise CannotRead(UNREADABLE_PAGE)
         engine = "oemer"
 
     images = [clean_page]

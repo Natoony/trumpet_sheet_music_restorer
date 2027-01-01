@@ -5,6 +5,7 @@ Runs in the Python that has copisteria; see COPISTA.md for the set-up.
 """
 import copy
 import hashlib
+import http.client
 import os
 import re
 import sys
@@ -975,7 +976,7 @@ def text_reader(folder: Path):
     """The text reader, or None: a page without its words is still worth having."""
     try:
         return TextReader(folder)
-    except (ImportError, OSError, RuntimeError) as problem:
+    except (ImportError, OSError, RuntimeError, http.client.HTTPException) as problem:
         print(f"[copista] The words on the page are not read: {problem}", flush=True)
         return None
 
