@@ -18,7 +18,7 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt oemer
 
 # The scan code lives one level above the API.
-COPY restore_score.py score_builder.py instruments.py instruments.json _oemer_runner.py _copista_runner.py oemer_patches.py onnx_fix.py /srv/
+COPY restore_score.py score_builder.py instruments.py instruments.json _oemer_runner.py _copista_runner.py oemer_patches.py onnx_fix.py stop_with_parent.py /srv/
 COPY backend/ .
 
 EXPOSE 8000

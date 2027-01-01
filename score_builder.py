@@ -633,6 +633,7 @@ def build_score(
     Each entry of xml_paths is one page: a file, or a list of files holding
     different readings of that page, which are merged bar by bar. The pages were
     written for the instrument `written_for`, and override_key is the key they print.
+    An empty list is a page that could not be read.
     """
     instrument = INSTRUMENTS[written_for]
     notices: dict = {}
@@ -647,12 +648,15 @@ def build_score(
     measures: List[dict] = []
     for index, page in enumerate(xml_paths):
         paths = page if isinstance(page, (list, tuple)) else [page]
-        if index == 0 and not composer:
+        if not measures and not composer:
             # oemer signs its files as if it were the composer.
             composer = next((c.text for p in paths for c in load_musicxml(p).iterfind("identification/creator[@type='composer']")
                              if c.text and "Oemer" not in c.text), None)
         readings = [read_page(p, index + 1, instrument, notice) for p in paths]
         readings = [r for r in readings if r]
+        if not readings:
+            notice(f"Page {index + 1} was left out, because no notes could be read on it. If it has music, scan it again on its own.")
+            continue
         settle_keys(readings)
         merged, disputed = combine_readings(readings, wanted)
         for position, measure in enumerate(merged):

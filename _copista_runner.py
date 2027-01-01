@@ -17,6 +17,8 @@ from xml.sax.saxutils import escape
 import cv2
 import numpy as np
 
+import stop_with_parent
+
 WEIGHTS = {
     "evidence-2m.pt": "7a3eb0362b44016e941680c5df1e133239576592ab134057c3dbac8e9f3b8838",
     "small/v7_obj-recall-30m_best.pt": "9f1db282271fb1064461387da4a2e15de14b099c49b619c21429cdc45be85cfe",
@@ -1048,4 +1050,5 @@ def read_page(image_path: Path) -> str:
 
 
 if __name__ == "__main__":
+    stop_with_parent.watch()
     Path(sys.argv[2]).write_text(read_page(Path(sys.argv[1])), encoding="utf-8")

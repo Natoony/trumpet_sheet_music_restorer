@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 import oemer_patches
+import stop_with_parent
 from onnx_fix import patch_onnxruntime
 
 
@@ -90,6 +91,7 @@ def _patch_opencv_contours() -> None:
 
 
 def main() -> None:
+    stop_with_parent.watch()
     import oemer.bbox as bbox
 
     # Patch before importing oemer.ete, which imports find_lines into its modules.

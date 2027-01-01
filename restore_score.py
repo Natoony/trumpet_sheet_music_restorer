@@ -47,6 +47,7 @@ install_missing_packages([
     ("cv2", "opencv-python"),
     ("pymupdf", "pymupdf"),
     ("numpy", "numpy"),
+    ("PIL", "pillow"),
 ])
 
 import cv2
@@ -55,7 +56,9 @@ try:
 except ImportError:  # older PyMuPDF only has the fitz module name
     import fitz
 import numpy as np
+from PIL import Image
 
+import stop_with_parent
 from score_builder import CannotRead, build_score, load_musicxml
 
 # Configure clear, informative logging
@@ -133,6 +136,16 @@ def load_input_pages(
             logger.info(f"  Loaded PDF page {page_idx + 1}/{len(doc)} ({pix.width}x{pix.height} px)")
             save(img)
     else:
+        # OpenCV unpacks the whole image at once, and a small file can hold a huge one.
+        try:
+            with Image.open(input_path) as header:
+                pixels = header.width * header.height
+        except Image.DecompressionBombError:
+            pixels = MAX_PIXELS + 1
+        except OSError:
+            pixels = 0  # OpenCV may still know it
+        if pixels > MAX_PIXELS:
+            raise CannotRead("This image is too large to read.")
         img = cv2.imread(str(input_path), cv2.IMREAD_GRAYSCALE)
         if img is None:
             raise CannotRead("This image could not be opened. Try a JPG, PNG or PDF.")
@@ -569,6 +582,11 @@ def _python_beside(command: str) -> Optional[str]:
     return None
 
 
+def run_reader(command: List[str]) -> None:
+    """Runs a page reader, which ends early when this process is killed."""
+    subprocess.run(command, check=True, env={**os.environ, stop_with_parent.PARENT: str(os.getpid())})
+
+
 def run_oemer(img_path: Path, page_out: Path) -> List[Path]:
     """
     Reads one image with oemer twice: with and without its own page flattening.
@@ -589,7 +607,7 @@ def run_oemer(img_path: Path, page_out: Path) -> List[Path]:
         out_dir.mkdir(parents=True, exist_ok=True)
         cmd = [*command, str(img_path), "-o", str(out_dir), "--save-cache", *flags]
         try:
-            subprocess.run(cmd, check=True)
+            run_reader(cmd)
         except subprocess.CalledProcessError as exc:
             logger.warning(f"  One oemer pass failed (exit code {exc.returncode}); see the terminal.")
             continue
@@ -614,7 +632,7 @@ def run_omr_on_page(
         reading = page_out / "copista.musicxml"
         runner = Path(__file__).with_name("_copista_runner.py")
         try:
-            subprocess.run([python, "-X", "utf8", str(runner), str(img_path), str(reading)], check=True)
+            run_reader([python, "-X", "utf8", str(runner), str(img_path), str(reading)])
         except subprocess.CalledProcessError as exc:
             raise RuntimeError("copista could not read this page. The terminal shows its error.") from exc
         return [reading]
