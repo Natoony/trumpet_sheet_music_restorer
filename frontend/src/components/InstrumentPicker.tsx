@@ -19,6 +19,8 @@ interface Props {
   required?: boolean
 }
 
+const onPhone = () => !window.matchMedia('(min-width: 640px)').matches
+
 /** A field that searches the instruments as you type, grouped by family. */
 export function InstrumentPicker({ label, hint, value, onChange, required }: Props) {
   const id = useId()
@@ -34,8 +36,8 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
   // Brings the whole list on screen. A phone's keyboard covers the lower half, so there the field goes to the top.
   useEffect(() => {
     if (!open) return
-    if (window.matchMedia('(min-width: 640px)').matches) list.current?.scrollIntoView({ block: 'nearest' })
-    else box.current?.scrollIntoView({ block: 'start' })
+    if (onPhone()) box.current?.scrollIntoView({ block: 'start' })
+    else list.current?.scrollIntoView({ block: 'nearest' })
   }, [open])
   useEffect(() => {
     if (open) list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
@@ -49,6 +51,7 @@ export function InstrumentPicker({ label, hint, value, onChange, required }: Pro
   const choose = (instrument?: Instrument) => {
     if (!instrument) return
     setSearch(null)
+    if (onPhone()) box.current?.querySelector('input')?.blur() // puts the keyboard away, which covers the buttons below
     if (instrument.id !== value) onChange(instrument.id)
   }
   const onKeyDown = (event: KeyboardEvent) => {
