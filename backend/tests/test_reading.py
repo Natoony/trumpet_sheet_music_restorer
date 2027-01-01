@@ -13,8 +13,8 @@ import soundfile
 import restore_score
 from _copista_runner import (
     DIGITS, LETTERS, bar_middles, check_dynamics, composer_name, drawn_slashes, fix_accidentals, group_sextuplets,
-    place_tempos, playing_words, read_number, read_tempos, rehearsal_marks, settle_lengths, settle_voices, slashed_notes,
-    write_marks,
+    place_tempos, place_words, playing_words, read_lines, read_number, read_tempos, rehearsal_marks, settle_lengths, settle_voices,
+    slashed_notes, write_marks,
 )
 from app.audio.transcription import pitch_changes, transcribe_audio_file
 from instruments import INSTRUMENTS
@@ -404,19 +404,22 @@ def test_only_a_doubtful_rest_that_overfills_its_bar_is_dropped(sure, kept):
     assert page.tok[3]["real"]["p"] == 0.8
 
 
-@pytest.mark.parametrize("beam,kinds,text", [
-    ("end", ["eighth", "eighth", "quarter"], "made longer"),
-    ("continue", ["eighth", "16th", "16th", "quarter"], "could not be read"),
+@pytest.mark.parametrize("beam,slashes,kinds,text", [
+    ("end", "", ["eighth", "eighth", "quarter"], "made longer"),
+    ("end", "<notations><ornaments><tremolo type='single'>3</tremolo></ornaments></notations>",
+     ["eighth", "eighth", "quarter"], ""),  # the slashes explain the short reading
+    ("continue", "", ["eighth", "16th", "16th", "quarter"], "could not be read"),
 ])
-def test_a_gap_after_the_last_note_of_a_beam_is_a_note_read_too_short(tmp_path, beam, kinds, text):
+def test_a_gap_after_the_last_note_of_a_beam_is_a_note_read_too_short(tmp_path, beam, slashes, kinds, text):
     note = ("<note><pitch><step>C</step><octave>5</octave></pitch><duration>{}</duration><type>{}</type>{}</note>").format
     (tmp_path / "page.musicxml").write_text(
         '<score-partwise><part id="P1"><measure number="1"><attributes><divisions>4</divisions><time><beats>2</beats>'
         "<beat-type>4</beat-type></time></attributes>" + note(2, "eighth", '<beam number="1">begin</beam>')
-        + note(1, "16th", f'<beam number="1">{beam}</beam><beam number="2">backward hook</beam>')
+        + note(1, "16th", f'<beam number="1">{beam}</beam><beam number="2">backward hook</beam>' + slashes)
         + "<forward><duration>1</duration></forward>" + note(4, "quarter", "") + "</measure></part></score-partwise>")
     score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune")).getroot()
     assert [n.findtext("type") for n in score.iter("note")] == kinds
+    assert ("made longer" in score.findtext(".//miscellaneous-field")) == (text == "made longer")
     assert text in score.findtext(".//miscellaneous-field")
     assert (score.find(".//beam[@number='2']") is None) == (beam == "end")
 
@@ -522,3 +525,81 @@ def test_the_printed_composer_is_used_when_none_was_given(tmp_path, given, kept)
         "</note></measure></part></score-partwise>")
     score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune", given)).getroot()
     assert [c.text for c in score.iter("creator")] == [kept]
+
+
+def words_found(page, read, boxes, *symbols):
+    layout = reading(*symbols)
+    layout.layout.staves = [STAFF]
+    return read_lines(SimpleNamespace(find=lambda *_: boxes, read=read), page, layout)
+
+
+def test_two_lines_of_text_found_as_one_are_read_line_by_line():
+    page = np.full((400, 1000), 255, np.uint8)
+    page[60:80, 110:200] = page[90:110, 110:200] = 0
+    said = lambda _, box: ("", 0.0) if box[3] - box[1] > 50 else ("(opt.", 0.9) if box[1] < 70 else ("div.)", 0.9)
+    assert {text for text, _ in words_found(page, said, [[100, 55, 210, 115]], ("note_quarter", 400, 1, {}))} == {"(opt. div.)"}
+
+
+def test_a_word_is_read_without_the_dynamic_after_it():
+    page = np.full((400, 1000), 255, np.uint8)
+    said = lambda _, box: ("più", 0.95) if box[2] < 200 else ("più ff", 0.7)
+    lines = words_found(page, said, [[100, 80, 240, 120]], ("dynam_ff", 200, 1, {}))
+    assert {text for text, _ in lines} == {"più"}
+
+
+def bar(tmp_path, *inside):
+    (tmp_path / "page.musicxml").write_text(
+        "<score-partwise><part id='P1'><measure number='1'><attributes><divisions>2</divisions><time><beats>4</beats>"
+        f"<beat-type>4</beat-type></time></attributes>{''.join(inside)}</measure></part></score-partwise>", encoding="utf-8")
+    return ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune",
+                                written_for="cornet")).getroot()
+
+
+def a_note(step, octave, length, kind, more=""):
+    return (f"<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>{length}</duration><voice>1</voice>"
+            f"<type>{kind}</type>{more}</note>")
+
+
+def test_a_hairpin_up_to_the_bar_line_starts_on_the_last_note(tmp_path):
+    wedge = "<direction><direction-type><wedge type='{}'/></direction-type></direction>"
+    score = bar(tmp_path, a_note("C", 5, 4, "half"), a_note("D", 5, 4, "half"), wedge.format("crescendo"), wedge.format("stop"))
+    order = [child.find(".//wedge").get("type") if child.tag == "direction" else "note"
+             for child in score.find("part/measure") if child.tag in ("direction", "note")]
+    assert order == ["note", "crescendo", "note", "stop"]
+
+
+@pytest.mark.parametrize("step,octave,flagged", [("D", 6, False), ("C", 7, True)])
+def test_only_notes_far_outside_the_range_may_be_smudges(tmp_path, step, octave, flagged):
+    score = bar(tmp_path, a_note(step, octave, 8, "whole"))
+    assert ("smudge" in ET.tostring(score, encoding="unicode")) == flagged
+
+
+@pytest.mark.parametrize("left,right,note", [
+    (80, 160, 200),   # starts before the bar line and ends at the note
+    (195, 260, 200),  # over its note
+    (130, 180, 400),  # over an empty stretch: the bar that starts under it
+])
+def test_a_word_goes_to_the_note_it_is_printed_for(left, right, note):
+    page = reading(("note_quarter", 30, 1, {}), ("note_quarter", note, 1, {}))
+    page.layout.staves = [STAFF]
+    page.layout.syms[1].bar = 1
+    page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
+    (placed,), marks = place_words([{"text": "open", "xyxy": [left, 150, right, 180]}], page)
+    assert placed["xyxy"][0] == note and not marks
+
+
+def test_a_word_over_a_rest_goes_to_the_note_after_it():
+    page = reading(("note_quarter", 60, 1, {}), ("rest_quarter", 90, 1, {}), ("note_quarter", 400, 1, {}))
+    page.layout.staves = [STAFF]
+    page.layout.syms[2].bar = 1
+    page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
+    (placed,), _ = place_words([{"text": "open", "xyxy": [85, 150, 120, 180]}], page)
+    assert placed["xyxy"][0] == 400
+
+
+def test_a_word_over_a_long_rest_goes_to_the_start_of_its_bar():
+    page = reading(("note_quarter", 30, 1, {}), ("multiRest", 250, 1, {}))
+    page.layout.staves = [STAFF]
+    page.layout.bar_box = lambda staff, bar: (50 + 100 * bar, 200, 150 + 100 * bar, 264)
+    placed, ((staff, bar, direction),) = place_words([{"text": "open", "xyxy": [140, 150, 190, 180]}], page)
+    assert (placed, staff, bar) == ([], 0, 1) and "<words>open</words>" in direction
