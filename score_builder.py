@@ -460,6 +460,87 @@ def drop_false_dot(line: List[dict], excess: Fraction) -> bool:
     return False
 
 
+def complete_tuplets(line: List[dict]) -> bool:
+    """
+    Groups triplets and the like again from the note lengths, and fills a group that misses a
+    note with a rest. MuseScore refuses the whole score if one group is broken, and the
+    groups that the reader marks can be. Returns True when a rest was added.
+    """
+    def is_power_of_two(value: Fraction) -> bool:
+        return value.numerator & (value.numerator - 1) == 0 and value.denominator & (value.denominator - 1) == 0
+
+    def printed(item) -> tuple:
+        """(notes in the group, the ratio of printed to sounding length)"""
+        count = int(item["element"].findtext("time-modification/actual-notes") or 0)
+        normal = int(item["element"].findtext("time-modification/normal-notes") or 0)
+        if count > 0 and normal > 0 and is_power_of_two(Fraction(1, (item["duration"] * count / normal).denominator)):
+            return count, Fraction(count, normal)
+        odd = item["duration"].denominator
+        while odd % 2 == 0:
+            odd //= 2
+        return odd, Fraction(odd, 2 ** (odd.bit_length() - 1))
+
+    def closes(lengths: List[Fraction], count: int) -> bool:
+        unit = sum(lengths) / count
+        return is_power_of_two(unit) and unit >= min(lengths)
+
+    out, padded, onset = [], False, Fraction(0)
+    while line:
+        count, ratio = (1, Fraction(1)) if line[0]["grace"] else printed(line[0])
+        size, fill = 1, Fraction(0)
+        if ratio != 1:
+            run = []
+            for item in line:
+                if not item["grace"] and printed(item)[1] != ratio:
+                    break
+                run.append(item)
+            lengths = [n["duration"] * ratio for n in run if not n["grace"]]
+            for count in (count, ratio.numerator):
+                timed = next((t for t in range(1, len(lengths) + 1) if closes(lengths[:t], count)), None)
+                if timed:
+                    break
+            else:
+                timed, unit = len(lengths), Fraction(1, 16)
+                while unit < min(lengths) or unit * count < sum(lengths):
+                    unit *= 2
+                fill = unit * count - sum(lengths)
+                padded = True
+            size = [i for i, n in enumerate(run, 1) if not n["grace"]][timed - 1]
+
+        group = []
+        for item in line[:size]:
+            written = item["duration"] * ratio
+            if ratio != 1 and not item["grace"] and item["element"].find("type") is None:
+                group.extend(rests(written, onset))  # a gap inside the group
+            else:
+                group.append(dict(item, element=copy.deepcopy(item["element"]), duration=written))
+        group.extend(rests(fill, onset))
+        del line[:size]
+
+        timed_notes = [n for n in group if not n["grace"]]
+        for item in group:
+            element = item["element"]
+            for notations in element.findall("notations"):
+                remove_children(notations, "tuplet")
+            item.update(onset=onset, duration=item["duration"] / ratio)
+            onset += item["duration"]
+            remove_children(element, "time-modification")
+            if ratio == 1 or item["grace"]:
+                continue
+            modification = ET.SubElement(element, "time-modification")
+            ET.SubElement(modification, "actual-notes").text = str(count)
+            ET.SubElement(modification, "normal-notes").text = str(count / ratio)
+            for mark, edge in (("start", timed_notes[0]), ("stop", timed_notes[-1])):
+                if item is edge:
+                    notations = element.find("notations")
+                    if notations is None:
+                        notations = ET.SubElement(element, "notations")
+                    ET.SubElement(notations, "tuplet", type=mark)
+        out.extend(group)
+    line[:] = out
+    return padded
+
+
 def build_score(
     xml_paths: List,
     output_xml_path: Path,
@@ -580,6 +661,9 @@ def build_score(
 
         if measure["length"] > bar and drop_false_dot(line, measure["length"] - bar):
             measure["length"] = bar
+        if complete_tuplets(line):
+            notice("A triplet or similar group was missing a note, so a rest was added.", label)
+        measure["length"] = line[-1]["onset"] + line[-1]["duration"]
         short = bar - measure["length"]
         cutoff_at = None
         if short > 0 and not is_pickup:
@@ -613,7 +697,7 @@ def build_score(
             note = copy.deepcopy(item["element"])
             remove_children(note, "chord", "staff", "accidental")
             rest = note.find("rest")
-            if rest is not None and not (len(line) == 1 and item["duration"] == bar):
+            if rest is not None and note.find("time-modification") is None and not (len(line) == 1 and item["duration"] == bar):
                 # oemer marks every rest as a whole-bar rest and gives no type.
                 rest.attrib.pop("measure", None)
                 for value, kind, dots in REST_VALUES:

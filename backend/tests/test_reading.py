@@ -18,7 +18,7 @@ from oemer_patches import (
     classify_clef, count_beams, joined_rows, line_thickness, predict_page, touching_shapes, unread_staves, window_starts,
 )
 from restore_score import MAX_PAGES, flatten_staves, load_input_pages
-from score_builder import place_clef, read_page, settle_keys
+from score_builder import build_score, place_clef, read_page, settle_keys
 
 
 def shape(*rows):
@@ -299,3 +299,29 @@ def test_a_note_in_the_middle_of_its_bar_is_looked_for_again():
     found, features = bar_middles(Detector(), np.full((400, 1000), 255, np.uint8), 0.5, [*bars, read])
     assert [s["xyxy"] for s in found] == [[290, 130, 310, 150]]
     assert features.tolist() == [[2]]
+
+
+@pytest.mark.parametrize("ratios,marks,expected,added", [
+    # Six notes read as a triplet, two notes marked as a whole group, and one left over.
+    ([(3, 2)] * 5 + [(6, 4)], {0: "start", 2: "stop", 3: "start", 4: "stop"},
+     ["start", "", "stop", "start", "", "stop"], False),
+    ([(6, 4)] * 6, {}, ["start", "", "", "", "", "stop"], False),
+    ([(3, 2)] * 2, {0: "start", 1: "stop"}, ["start", "", "stop"], True),
+])
+def test_every_triplet_group_is_whole(tmp_path, ratios, marks, expected, added):
+    notes = "".join(
+        f"<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>16th</type>"
+        f"<time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"
+        + (f'<notations><tuplet type="{marks[i]}"/></notations>' if i in marks else "") + "</note>"
+        for i, (actual, normal) in enumerate(ratios)
+    )
+    (tmp_path / "page.musicxml").write_text(
+        '<score-partwise><part id="P1"><measure number="1"><attributes><divisions>12</divisions><time><beats>2</beats>'
+        '<beat-type>4</beat-type></time></attributes><note><rest/><duration>12</duration><type>quarter</type></note>'
+        f"{notes}</measure></part></score-partwise>"
+    )
+    score = ET.parse(build_score([tmp_path / "page.musicxml"], tmp_path / "score.musicxml", "Tune")).getroot()
+    grouped = [n for n in score.iter("note") if n.find("time-modification") is not None]
+    assert ["".join(t.get("type") for t in n.iter("tuplet")) for n in grouped] == expected
+    assert sum(int(n.findtext("duration")) for n in score.iter("note")) == 2 * int(score.findtext(".//divisions"))
+    assert ("missing a note" in (score.findtext(".//miscellaneous-field") or "")) == added
