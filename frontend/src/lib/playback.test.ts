@@ -10,7 +10,11 @@ const repeat = (direction: string) => `<barline><repeat direction="${direction}"
 const ending = (type: string, number: number, more = '') => `<barline><ending type="${type}" number="${number}"/>${more}</barline>`
 const score = (...bars: string[]) =>
   readMusicXml(`<score-partwise><part id="P1">${bars.map((bar, i) => `<measure number="${i + 1}">${bar}</measure>`).join('')}</part></score-partwise>`)
-const order = (...bars: string[]) => score(...bars).bars.join('')
+/** The bars in the order they are heard, told by their C. */
+const order = (...bars: string[]) => {
+  const tune = score(...bars)
+  return tune.bars.filter((_, i) => tune.events[i].midi === 60).join('')
+}
 
 it('has a sound near every note of every instrument', () => {
   for (const instrument of INSTRUMENTS) {
@@ -55,4 +59,64 @@ it('follows repeats and endings', () => {
   expect(order(n, first, second, n, n + repeat('backward'))).toBe('121345' + '45')
   expect(order(n, first, n)).toBe('1213') // the second ending was not read
   expect(order(n, ending('start', 1) + n, second, n)).toBe('1234') // the repeat sign was not read
+})
+
+const sign = (inside: string) => `<direction><direction-type>${inside}</direction-type></direction>`
+const words = (text: string) => sign(`<words>${text}</words>`)
+const double = '<barline location="right"><bar-style>light-light</bar-style></barline>'
+const n = note('C', 2) + note('D', 2)
+const at = (text: string) => note('C', 2) + words(text) + note('D', 2) // over the last note of a bar
+
+it('goes back for D.C. and D.S. and stops at Fine', () => {
+  expect(order(n, at('Fine'), at('D.C. al Fine'))).toBe('12312')
+  expect(order(n, sign('<segno/>') + n, at('Fine'), at('D.S. al Fine'))).toBe('1234' + '23')
+  expect(order(n, n, at('Da Capo'))).toBe('123123')
+  expect(order(n, n, at('D.C. al Fine'), n)).toBe('1234') // the Fine was not read
+  expect(order(n, n, at('D.S.'), n)).toBe('1234') // the segno was not read
+})
+
+it('goes to the coda the second time', () => {
+  expect(order(n, sign('<segno/>') + n, at('To Coda'), n, at('D.S. al Coda'), sign('<coda/>') + n, n)).toBe('12345' + '23' + '67')
+  expect(order(n, note('C', 2) + sign('<coda/>') + note('D', 2), at('D.C. al Coda'), words('CODA') + n)).toBe('123' + '12' + '4')
+  expect(order(n, n, at('D.C. al Coda'), sign('<coda/>') + n)).toBe('1234') // the way out was not read
+})
+
+it('plays repeats once, with their last ending, after going back', () => {
+  const first = ending('start', 1) + n + ending('stop', 1, '<repeat direction="backward"/>')
+  const second = ending('start', 2) + n + ending('stop', 2)
+  expect(order(n, first, second, at('Fine'), at('D.C. al Fine'))).toBe('12' + '1345' + '134')
+  expect(order(n, n + repeat('backward'), at('Fine') + repeat('backward'), at('D.C. al Fine'))).toBe('1212' + '33' + '4' + '123')
+})
+
+it('takes a sign over the start of the next bar for the end of the bar before', () => {
+  expect(order(n, n, words('To Coda') + n, at('D.C. al Coda'), sign('<coda/>') + n)).toBe('1234' + '12' + '5')
+  expect(order(n, note('C', 4) + double, words('Fine') + note('C', 4), at('D.C. al Fine'))).toBe('1234' + '12')
+  expect(order(n, words('Fine') + n + double, at('D.C. al Fine'))).toBe('123' + '12')
+})
+
+it('changes tempo where the page does', () => {
+  const tempo = (bpm: number) => `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`
+  const four = note('C', 4)
+  const { events, bpm } = score(tempo(120) + four, tempo(60) + four, words('Tempo I') + four, at('D.C.'))
+  expect(bpm).toBe(120)
+  // Times count in quarter notes of the first tempo, so the slow bar is twice as long.
+  expect(events.map(({ pos, len }) => [pos / 24, len / 24])).toEqual([[0, 4], [4, 8], [12, 4], [16, 2], [18, 2], [20, 4], [24, 8], [32, 4], [36, 2], [38, 2]])
+  expect(score(four, tempo(100) + four).events[1].pos).toBe(96)
+  const held = score(tempo(120) + note('C', 2) + tempo(60) + note('C', 2, '<tie type="stop"/>')).events
+  expect(held.map(({ len }) => len / 24)).toEqual([6])
+})
+
+it('keeps time through long rests, sextuplets and new time signatures', () => {
+  const rest = '<note><rest measure="yes"/><duration>12</duration></note>'
+  const six = note('C', 2, '<time-modification><actual-notes>6</actual-notes><normal-notes>4</normal-notes></time-modification>').repeat(6)
+  const { events, bars } = score(
+    `<attributes><divisions>12</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${six}${note('D', 36)}`,
+    '<attributes><measure-style><multiple-rest>3</multiple-rest></measure-style><time><beats>2</beats><beat-type>8</beat-type></time></attributes>' + rest,
+    rest,
+    rest,
+    `<attributes><time><beats>6</beats><beat-type>8</beat-type></time></attributes>${note('E', 6).repeat(6)}`,
+    `<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>${note('F', 36)}`,
+  )
+  expect(events.map(({ pos }) => pos)).toEqual([0, 4, 8, 12, 16, 20, 24, 168, 180, 192, 204, 216, 228, 240])
+  expect(bars.slice(6, 8)).toEqual(['1', '5'])
 })
